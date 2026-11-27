@@ -17,15 +17,15 @@ val localKeystoreFile = rootProject.file(keystoreProps.getProperty("storeFile", 
 val hasLocalKeystore = keystorePropsFile.exists() && localKeystoreFile.exists()
 
 android {
-    namespace = "dev.honorband.companion"
+    namespace = "com.thrall.band"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.honorband.companion"
+        applicationId = "com.thrall.band"
         minSdk = 33
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

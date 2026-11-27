@@ -1,4 +1,4 @@
-# Honor Band Companion (`dev.honorband.companion`)
+# 环 (`com.thrall.band`)
 
 An **offline-first**, zero-network-permission Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**.
 

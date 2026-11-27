@@ -1,0 +1,76 @@
+package com.thrall.band
+
+import android.app.Application
+import com.thrall.band.ble.BandConnectionManager
+import com.thrall.band.ble.BandDailyToolsBridge
+import com.thrall.band.ble.NotificationFilterConfig
+import com.thrall.band.ble.protocol.CommonUploadEngine
+import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
+import com.thrall.band.data.AppDatabase
+import com.thrall.band.data.BandRepository
+import com.thrall.band.data.DevicePreferencesStore
+import com.thrall.band.watchface.MagicWfAssetRenderer
+import com.thrall.band.watchface.WatchFaceAssetStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+class BandCompanionApp : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    lateinit var database: AppDatabase
+        private set
+    lateinit var preferencesStore: DevicePreferencesStore
+        private set
+    lateinit var connectionManager: BandConnectionManager
+        private set
+    lateinit var dailyToolsBridge: BandDailyToolsBridge
+        private set
+    lateinit var uploadEngine: CommonUploadEngine
+        private set
+    lateinit var watchFaceAssetStore: WatchFaceAssetStore
+        private set
+    lateinit var watchFaceRenderer: MagicWfAssetRenderer
+        private set
+    lateinit var watchFaceDeployer: MagicWatchFaceDeployer
+        private set
+    lateinit var repository: BandRepository
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        database = AppDatabase.getInstance(this)
+        preferencesStore = DevicePreferencesStore(this)
+        connectionManager = BandConnectionManager(this)
+        if (preferencesStore.state.value.isPaused) {
+            connectionManager.setPaused(true)
+        }
+        dailyToolsBridge = BandDailyToolsBridge(
+            context = this,
+            transport = connectionManager,
+            configProvider = {
+                val settings = preferencesStore.state.value
+                NotificationFilterConfig(
+                    enabled = settings.notifForwardEnabled,
+                    vibrate = settings.notifVibrate,
+                    allowAllApps = settings.notifAllowAllApps,
+                    allowedPackages = settings.notifAllowedPackages
+                )
+            },
+            musicEnabledProvider = { preferencesStore.state.value.musicBridgeEnabled }
+        ).also { it.start(appScope) }
+        uploadEngine = CommonUploadEngine(connectionManager)
+        watchFaceAssetStore = WatchFaceAssetStore(this)
+        watchFaceRenderer = MagicWfAssetRenderer(this, watchFaceAssetStore)
+        watchFaceDeployer = MagicWatchFaceDeployer(connectionManager, uploadEngine)
+        repository = BandRepository(
+            dao = database.bandDao(),
+            watchFaceDao = database.watchFaceDao(),
+            connectionManager = connectionManager,
+            uploadEngine = uploadEngine,
+            watchFaceDeployer = watchFaceDeployer,
+            dailyToolsBridge = dailyToolsBridge,
+            preferences = preferencesStore
+        )
+    }
+}
