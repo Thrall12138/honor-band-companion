@@ -37,6 +37,12 @@ fun MainScreen(viewModel: MainViewModel) {
     val workouts by viewModel.workouts.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val actionMessage by viewModel.actionMessage.collectAsState()
+    val installedWatchFaces by viewModel.installedWatchFaces.collectAsState()
+    val magicWfSlots by viewModel.magicWfSlots.collectAsState()
+    val watchFaceProjects by viewModel.watchFaceProjects.collectAsState()
+    val uploadProgress by viewModel.uploadProgress.collectAsState()
+    val isDeployingWatchFace by viewModel.isDeployingWatchFace.collectAsState()
+    val watchFaceStudioState = rememberWatchFaceStudioState(metadata)
 
     var selectedTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -106,7 +112,22 @@ fun MainScreen(viewModel: MainViewModel) {
                 )
                 2 -> WatchFaceStudioTab(
                     metadata = metadata,
-                    dailySummary = dailySummary
+                    state = watchFaceStudioState,
+                    installedWatchFaces = installedWatchFaces,
+                    magicWfSlots = magicWfSlots,
+                    watchFaceProjects = watchFaceProjects,
+                    uploadProgress = uploadProgress,
+                    isDeployingWatchFace = isDeployingWatchFace,
+                    onRefreshWatchFaces = viewModel::refreshWatchFaces,
+                    onApplyWatchFace = viewModel::applyWatchFace,
+                    onDeleteWatchFace = viewModel::deleteWatchFace,
+                    onDeleteMagicWfSlot = viewModel::deleteMagicWfSlot,
+                    onSaveWatchFaceProject = viewModel::saveWatchFaceProject,
+                    onDeleteWatchFaceProject = viewModel::deleteWatchFaceProject,
+                    onDeployWatchFaceProject = viewModel::deployWatchFaceProject,
+                    onImportBackground = viewModel::importWatchFaceBackground,
+                    onImportForeground = viewModel::importWatchFaceForeground,
+                    onImportFont = viewModel::importWatchFaceFont
                 )
                 3 -> DeviceSettingsTab(
                     connectionState = connectionState,

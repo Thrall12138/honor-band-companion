@@ -1,5 +1,6 @@
 package dev.honorband.companion
 
+import dev.honorband.companion.ble.BandClockInfo
 import dev.honorband.companion.ble.BandProtocol
 import dev.honorband.companion.ble.LinkV2Codec
 import dev.honorband.companion.ble.LinkV2StreamAssembler
@@ -90,7 +91,8 @@ class ProtocolAndCodecTest {
         assertEquals(0x08 to 0x00, utcPlus8)
 
         val utcMinus530 = BandProtocol.encodeTimezoneBytes(1_764_160_000_000L, TimeZone.getTimeZone("GMT-05:30"))
-        assertEquals(0x85 to 30, utcMinus530)
+        assertEquals(0x85 to (0x80 or 30), utcMinus530)
+        assertEquals(-330, BandClockInfo(1_764_160_123L, 0x85, 0x9E).offsetMinutes)
 
         val timeClockBody = TlvBuilder().apply {
             putU32BE(0x01, 1_764_160_123L)

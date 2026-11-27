@@ -63,3 +63,49 @@ data class WorkoutSummaryEntity(
     val avgHr: Int,
     val paceIndex: Int
 )
+
+@Entity(tableName = "hrv_samples")
+data class HrvSampleEntity(
+    @PrimaryKey val startEpochSec: Long,
+    val endEpochSec: Long,
+    val algVersion: Int,
+    val sdnn: Float,
+    val rmssd: Float,
+    val frameIndex: Int
+)
+
+@Entity(tableName = "intensity_states")
+data class IntensityStateEntity(
+    @PrimaryKey val startEpochSec: Long,
+    val endEpochSec: Long,
+    val motionType: Int
+)
+
+@Entity(
+    tableName = "workout_paces",
+    primaryKeys = ["recordId", "pointIndex"]
+)
+data class WorkoutPaceEntity(
+    val recordId: Int,
+    val pointIndex: Int,
+    val distanceMeters: Int,
+    val unit: Int,
+    val paceSeconds: Int
+)
+
+@Entity(tableName = "watchface_projects")
+data class WatchFaceProjectEntity(
+    @PrimaryKey val projectId: String,
+    val title: String,
+    val slotName: String,
+    val widthPx: Int,
+    val heightPx: Int,
+    val configJson: String,
+    val previewPath: String,
+    val bgPath: String,
+    val foregroundPath: String?,
+    val fontPath: String?,
+    val depthEnabled: Boolean,
+    val updatedAtEpochSec: Long,
+    val lastUploadedAtEpochSec: Long?
+)

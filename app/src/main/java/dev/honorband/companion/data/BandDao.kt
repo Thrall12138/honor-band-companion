@@ -37,4 +37,22 @@ interface BandDao {
 
     @Query("SELECT * FROM workout_summaries ORDER BY recordId DESC LIMIT 20")
     fun observeWorkouts(): Flow<List<WorkoutSummaryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHrvSamples(samples: List<HrvSampleEntity>)
+
+    @Query("SELECT * FROM hrv_samples ORDER BY startEpochSec DESC LIMIT :limit")
+    fun observeRecentHrvSamples(limit: Int = 200): Flow<List<HrvSampleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIntensityStates(states: List<IntensityStateEntity>)
+
+    @Query("SELECT * FROM intensity_states WHERE startEpochSec >= :startSec AND startEpochSec <= :endSec ORDER BY startEpochSec ASC")
+    fun observeIntensityStates(startSec: Long, endSec: Long): Flow<List<IntensityStateEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWorkoutPaces(paces: List<WorkoutPaceEntity>)
+
+    @Query("SELECT * FROM workout_paces WHERE recordId = :recordId ORDER BY pointIndex ASC")
+    fun observeWorkoutPaces(recordId: Int): Flow<List<WorkoutPaceEntity>>
 }

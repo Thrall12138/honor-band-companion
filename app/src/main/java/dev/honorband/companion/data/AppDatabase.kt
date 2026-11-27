@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -11,15 +13,77 @@ import androidx.room.RoomDatabase
         MinuteSampleEntity::class,
         SleepSessionEntity::class,
         SleepSegmentEntity::class,
-        WorkoutSummaryEntity::class
+        WorkoutSummaryEntity::class,
+        HrvSampleEntity::class,
+        IntensityStateEntity::class,
+        WorkoutPaceEntity::class,
+        WatchFaceProjectEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun bandDao(): BandDao
+    abstract fun watchFaceDao(): WatchFaceDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS hrv_samples (
+                        startEpochSec INTEGER NOT NULL PRIMARY KEY,
+                        endEpochSec INTEGER NOT NULL,
+                        algVersion INTEGER NOT NULL,
+                        sdnn REAL NOT NULL,
+                        rmssd REAL NOT NULL,
+                        frameIndex INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS intensity_states (
+                        startEpochSec INTEGER NOT NULL PRIMARY KEY,
+                        endEpochSec INTEGER NOT NULL,
+                        motionType INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS workout_paces (
+                        recordId INTEGER NOT NULL,
+                        pointIndex INTEGER NOT NULL,
+                        distanceMeters INTEGER NOT NULL,
+                        unit INTEGER NOT NULL,
+                        paceSeconds INTEGER NOT NULL,
+                        PRIMARY KEY(recordId, pointIndex)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS watchface_projects (
+                        projectId TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        slotName TEXT NOT NULL,
+                        widthPx INTEGER NOT NULL,
+                        heightPx INTEGER NOT NULL,
+                        configJson TEXT NOT NULL,
+                        previewPath TEXT NOT NULL,
+                        bgPath TEXT NOT NULL,
+                        foregroundPath TEXT,
+                        fontPath TEXT,
+                        depthEnabled INTEGER NOT NULL,
+                        updatedAtEpochSec INTEGER NOT NULL,
+                        lastUploadedAtEpochSec INTEGER
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -29,7 +93,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "honor_band_companion.db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build().also { instance = it }
             }
     }
 }

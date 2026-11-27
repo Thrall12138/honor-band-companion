@@ -76,6 +76,20 @@ object LinkV2Codec {
         return out
     }
 
+    fun splitAttChunks(frames: List<ByteArray>, attLimit: Int): List<ByteArray> {
+        val limit = attLimit.coerceAtLeast(20)
+        return buildList {
+            for (frame in frames) {
+                var offset = 0
+                while (offset < frame.size) {
+                    val end = offset + minOf(limit, frame.size - offset)
+                    add(if (end == frame.size && offset == 0) frame else frame.copyOfRange(offset, end))
+                    offset = end
+                }
+            }
+        }
+    }
+
     fun packWithSlicing(mbbMessage: ByteArray, maxFrameSize: Int): List<ByteArray> {
         val maxSlice = (maxFrameSize - 7).coerceAtLeast(16)
         val frames = ArrayList<ByteArray>()

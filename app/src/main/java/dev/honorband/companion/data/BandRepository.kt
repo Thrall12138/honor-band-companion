@@ -2,11 +2,27 @@ package dev.honorband.companion.data
 
 import android.util.Log
 import dev.honorband.companion.ble.BandConnectionManager
-import dev.honorband.companion.ble.BandProtocol
 import dev.honorband.companion.ble.ConnectionState
-import dev.honorband.companion.ble.SciSleepFrameParsed
+import dev.honorband.companion.ble.MbbPacket
+import dev.honorband.companion.ble.protocol.CommonUploadEngine
+import dev.honorband.companion.ble.protocol.DailyMotionParsed
+import dev.honorband.companion.ble.protocol.DeviceSwitchStatusParsed
+import dev.honorband.companion.ble.protocol.HealthProtocol
+import dev.honorband.companion.ble.protocol.MagicDeployResult
+import dev.honorband.companion.ble.protocol.MagicWatchFaceDeployer
+import dev.honorband.companion.ble.protocol.MagicWfInfoParsed
+import dev.honorband.companion.ble.protocol.SciSleepFrameParsed
+import dev.honorband.companion.ble.protocol.SettingProtocol
+import dev.honorband.companion.ble.protocol.UploadProgress
+import dev.honorband.companion.ble.protocol.WatchFaceItemParsed
+import dev.honorband.companion.ble.protocol.WatchFaceProtocol
+import dev.honorband.companion.ble.protocol.WorkoutProtocol
+import dev.honorband.companion.watchface.MagicWfProjectSpec
+import dev.honorband.companion.watchface.WatchFaceProjectConfigCodec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
 
 data class SyncReport(
@@ -16,7 +32,10 @@ data class SyncReport(
 
 class BandRepository(
     private val dao: BandDao,
+    private val watchFaceDao: WatchFaceDao,
     private val connectionManager: BandConnectionManager,
+    private val uploadEngine: CommonUploadEngine,
+    private val watchFaceDeployer: MagicWatchFaceDeployer,
     val preferences: DevicePreferencesStore
 ) {
     companion object {
@@ -25,9 +44,14 @@ class BandRepository(
 
     val connectionState: StateFlow<ConnectionState> = connectionManager.connectionState
     val metadataState: StateFlow<DeviceMetadataUiState> = preferences.state
+    val uploadProgress: StateFlow<UploadProgress> = uploadEngine.progress
+
+    private val watchFaceProjectWrites = Mutex()
 
     fun observeLatestDailySummary(): Flow<DailySummaryEntity?> = dao.observeLatestDailySummary()
     fun observeLatestSleepSession(): Flow<SleepSessionEntity?> = dao.observeLatestSleepSession()
+    fun observeRecentHrvSamples(): Flow<List<HrvSampleEntity>> = dao.observeRecentHrvSamples()
+    fun observeWatchFaceProjects(): Flow<List<WatchFaceProjectEntity>> = watchFaceDao.observeAllProjects()
     fun observeWorkouts(): Flow<List<WorkoutSummaryEntity>> = dao.observeWorkouts()
     fun observeSleepSegments(daySec: Long): Flow<List<SleepSegmentEntity>> = dao.observeSleepSegments(daySec)
 
@@ -52,26 +76,116 @@ class BandRepository(
     }
 
     suspend fun findBand(ring: Boolean): Boolean {
-        val pkt = connectionManager.request(BandProtocol.buildFindBandRequest(ring)) ?: return false
-        val ok = pkt.errorCode < 0 || pkt.errorCode == BandProtocol.STATUS_SUCCESS
+        val pkt = connectionManager.request(SettingProtocol.buildFindBandRequest(ring)) ?: return false
+        val ok = pkt.errorCode < 0 || pkt.errorCode == SettingProtocol.STATUS_SUCCESS
         Log.i(TAG, "FIND_BAND ok=$ok status=${pkt.errorCode}")
         return ok
     }
 
     suspend fun syncTimeNow(): Boolean {
         val nowSec = System.currentTimeMillis() / 1000L
-        val getClockPkt = connectionManager.request(BandProtocol.buildGetTimeClockRequest())
-        val parsedClock = getClockPkt?.let { BandProtocol.parseGetTimeClock(it.body) }
+        val getClockPkt = connectionManager.request(SettingProtocol.buildGetTimeClockRequest())
+        val parsedClock = getClockPkt?.let { SettingProtocol.parseGetTimeClock(it.body) }
         val tzPair = if (parsedClock != null) {
             parsedClock.tzByte0 to parsedClock.tzByte1
         } else {
-            BandProtocol.encodeTimezoneBytes(nowSec * 1000L)
+            SettingProtocol.encodeTimezoneBytes(nowSec * 1000L)
         }
-        val setPkt = connectionManager.request(BandProtocol.buildSetTimeClockRequest(nowSec, tzPair))
-        val ok = setPkt != null && (setPkt.errorCode == BandProtocol.STATUS_SUCCESS || setPkt.errorCode < 0)
+        val setPkt = connectionManager.request(SettingProtocol.buildSetTimeClockRequest(nowSec, tzPair))
+        val ok = setPkt != null && (setPkt.errorCode == SettingProtocol.STATUS_SUCCESS || setPkt.errorCode < 0)
         Log.i(TAG, "TIME_SYNC_OK ok=$ok status=${setPkt?.errorCode ?: -1}")
         return ok
     }
+
+    suspend fun listInstalledWatchFaces(): List<WatchFaceItemParsed> {
+        val pkt = connectionManager.request(WatchFaceProtocol.buildWatchFaceListRequest())
+            ?.takeIf { it.isReadableReply() } ?: return emptyList()
+        val list = WatchFaceProtocol.parseWatchFaceList(pkt.body)
+        preferences.update { it.copy(installedWatchFaceCount = list.size) }
+        Log.i(TAG, "WATCHFACE_LIST_OK count=${list.size}")
+        return list
+    }
+
+    suspend fun applyWatchFace(id: String, version: String): Boolean =
+        writeSetting(WatchFaceProtocol.buildApplyWatchFaceRequest(id, version, 1), "WATCHFACE_APPLY")
+
+    suspend fun deleteWatchFace(id: String, version: String): Boolean =
+        writeSetting(WatchFaceProtocol.buildApplyWatchFaceRequest(id, version, operate = 2), "WATCHFACE_DELETE")
+
+    suspend fun queryMagicWfSlots(): MagicWfInfoParsed? = watchFaceDeployer.querySlots()?.also {
+        Log.i(TAG, "MAGIC_WF_SLOTS_OK count=${it.entries.size} maxBg=${it.maxBg}")
+    }
+
+    suspend fun deleteMagicWfSlot(slotName: String): Boolean = watchFaceDeployer.deleteSlot(slotName)
+
+    suspend fun saveWatchFaceProject(spec: MagicWfProjectSpec, previewPath: String) {
+        watchFaceProjectWrites.withLock {
+            val previous = watchFaceDao.getProject(spec.projectId)?.takeIf { it.slotName == spec.slotName }
+            watchFaceDao.upsertProject(
+                WatchFaceProjectEntity(
+                    projectId = spec.projectId,
+                    title = spec.title,
+                    slotName = spec.slotName,
+                    widthPx = spec.widthPx,
+                    heightPx = spec.heightPx,
+                    configJson = WatchFaceProjectConfigCodec.encode(spec),
+                    previewPath = previewPath,
+                    bgPath = spec.bgImagePath.orEmpty(),
+                    foregroundPath = spec.foregroundImagePath,
+                    fontPath = spec.customFontPath,
+                    depthEnabled = spec.depthEnabled,
+                    updatedAtEpochSec = System.currentTimeMillis() / 1000L,
+                    lastUploadedAtEpochSec = previous?.lastUploadedAtEpochSec
+                )
+            )
+        }
+    }
+
+    suspend fun deleteWatchFaceProject(projectId: String) = watchFaceProjectWrites.withLock {
+        watchFaceDao.deleteProject(projectId)
+    }
+
+    @Suppress("UNUSED_PARAMETER") // The spec owns the project ID, including for a first upload.
+    suspend fun deployWatchFaceContainer(
+        projectId: String?,
+        spec: MagicWfProjectSpec,
+        previewPath: String,
+        containerBytes: ByteArray
+    ): MagicDeployResult {
+        saveWatchFaceProject(spec, previewPath)
+        val result = watchFaceDeployer.deploy(spec.slotName, containerBytes, activatePhotoHost = true)
+        if (result.ok) {
+            watchFaceProjectWrites.withLock {
+                if (watchFaceDao.getProject(spec.projectId)?.slotName == spec.slotName) {
+                    watchFaceDao.markUploaded(spec.projectId, spec.slotName, System.currentTimeMillis() / 1000L)
+                }
+            }
+            listInstalledWatchFaces()
+        }
+        return result
+    }
+
+    suspend fun setScreenAutoLight(enabled: Boolean): Boolean =
+        writeSetting(SettingProtocol.buildSetScreenAutoLightRequest(enabled), "SCREEN_AUTO_LIGHT")
+
+    suspend fun setTimeDisplayFormat(dateFormat: Int = 1, timeFormat: Int = 2): Boolean =
+        writeSetting(SettingProtocol.buildSetTimeDisplayRequest(dateFormat, timeFormat), "TIME_DISPLAY_FORMAT")
+
+    suspend fun queryDeviceSwitchStatus(): DeviceSwitchStatusParsed? {
+        val pkt = connectionManager.request(SettingProtocol.buildQueryDeviceSwitchStatusRequest())
+            ?.takeIf { it.isReadableReply() } ?: return null
+        return SettingProtocol.parseDeviceSwitchStatus(pkt.body)
+    }
+
+    private suspend fun writeSetting(request: ByteArray, marker: String): Boolean {
+        val pkt = connectionManager.request(request)
+        val ok = pkt != null && !pkt.isEncrypted && pkt.errorCode == SettingProtocol.STATUS_SUCCESS
+        Log.i(TAG, "$marker ok=$ok status=${pkt?.errorCode ?: -1}")
+        return ok
+    }
+
+    private fun MbbPacket.isReadableReply(): Boolean =
+        !isEncrypted && (errorCode < 0 || errorCode == SettingProtocol.STATUS_SUCCESS)
 
     suspend fun syncAll(): SyncReport {
         if (!connectionManager.ensureConnected()) {
@@ -79,8 +193,8 @@ class BandRepository(
         }
 
         // 1. Battery (01 08)
-        connectionManager.request(BandProtocol.buildBatteryRequest())?.let { pkt ->
-            val battery = BandProtocol.parseBatteryReply(pkt.body)
+        connectionManager.request(SettingProtocol.buildBatteryRequest())?.let { pkt ->
+            val battery = SettingProtocol.parseBatteryReply(pkt.body)
             if (battery != null) {
                 preferences.update {
                     it.copy(batteryPercent = battery.percent, chargeState = battery.chargeState)
@@ -90,8 +204,8 @@ class BandRepository(
         }
 
         // 2. Safe device info (01 07)
-        connectionManager.request(BandProtocol.buildSafeDeviceInfoRequest())?.let { pkt ->
-            val info = BandProtocol.parseSafeDeviceInfo(pkt.body)
+        connectionManager.request(SettingProtocol.buildSafeDeviceInfoRequest())?.let { pkt ->
+            val info = SettingProtocol.parseSafeDeviceInfo(pkt.body)
             if (info != null) {
                 preferences.update {
                     it.copy(
@@ -108,8 +222,8 @@ class BandRepository(
         syncTimeNow()
 
         // 4. WatchFace params & installed list (27 01 / 27 02)
-        connectionManager.request(BandProtocol.buildWatchFaceParamsRequest())?.let { pkt ->
-            val wfParams = BandProtocol.parseWatchFaceParams(pkt.body)
+        connectionManager.request(WatchFaceProtocol.buildWatchFaceParamsRequest())?.let { pkt ->
+            val wfParams = WatchFaceProtocol.parseWatchFaceParams(pkt.body)
             if (wfParams != null) {
                 preferences.update {
                     it.copy(
@@ -125,21 +239,17 @@ class BandRepository(
                 )
             }
         }
-        connectionManager.request(BandProtocol.buildWatchFaceListRequest())?.let { pkt ->
-            val list = BandProtocol.parseWatchFaceList(pkt.body)
-            preferences.update { it.copy(installedWatchFaceCount = list.size) }
-            Log.i(TAG, "WATCHFACE_LIST_OK count=${list.size}")
-        }
+        listInstalledWatchFaces()
 
         // 5. Daily motion summary (07 03)
         var restingHr: Int? = null
-        var cachedDaily: dev.honorband.companion.ble.DailyMotionParsed? = null
+        var cachedDaily: DailyMotionParsed? = null
         val (windowStart, windowEnd) = todayAndYesterdayWindowSec()
         val todayStartSec = startOfTodayEpochSec()
 
-        connectionManager.request(BandProtocol.buildDailySummaryRequest())?.let { pkt ->
+        connectionManager.request(HealthProtocol.buildDailySummaryRequest())?.let { pkt ->
             if (!pkt.isEncrypted) {
-                val daily = BandProtocol.parseDailySummary(pkt.body)
+                val daily = HealthProtocol.parseDailySummary(pkt.body)
                 if (daily != null) {
                     cachedDaily = daily
                     dao.upsertDailySummary(
@@ -161,13 +271,13 @@ class BandRepository(
 
         // 6. Motion minute history (07 0A / 07 0B)
         var motionFramesFetched = 0
-        connectionManager.request(BandProtocol.buildMotionCountRequest(windowStart, windowEnd))?.let { countPkt ->
-            val totalFrames = BandProtocol.parseMotionCount(countPkt.body)
+        connectionManager.request(HealthProtocol.buildMotionCountRequest(windowStart, windowEnd))?.let { countPkt ->
+            val totalFrames = HealthProtocol.parseMotionCount(countPkt.body)
             if (totalFrames >= 0) {
                 val batch = ArrayList<MinuteSampleEntity>()
                 for (idx in 0 until totalFrames) {
-                    val framePkt = connectionManager.request(BandProtocol.buildMotionFrameRequest(idx)) ?: break
-                    val parsed = BandProtocol.parseMotionFrame(framePkt.body) ?: continue
+                    val framePkt = connectionManager.request(HealthProtocol.buildMotionFrameRequest(idx)) ?: break
+                    val parsed = HealthProtocol.parseMotionFrame(framePkt.body) ?: continue
                     motionFramesFetched++
                     for (s in parsed.samples) {
                         if (s.metricCode == "RESTING_HEART_RATE_V2" || s.metricCode == "RESTING_HEART_RATE") {
@@ -209,12 +319,12 @@ class BandRepository(
 
         // 7. TruSleep scientific sleep (07 2B / 07 2C)
         var sleepFramesFetched = 0
-        connectionManager.request(BandProtocol.buildSciSleepCountRequest(windowStart, windowEnd))?.let { countPkt ->
-            val totalSci = BandProtocol.parseSciSleepCount(countPkt.body)
+        connectionManager.request(HealthProtocol.buildSciSleepCountRequest(windowStart, windowEnd))?.let { countPkt ->
+            val totalSci = HealthProtocol.parseSciSleepCount(countPkt.body)
             if (totalSci >= 0) {
                 for (idx in 0 until totalSci) {
-                    val framePkt = connectionManager.request(BandProtocol.buildSciSleepFrameRequest(idx)) ?: break
-                    val parsed = BandProtocol.parseSciSleepFrame(framePkt.body) ?: continue
+                    val framePkt = connectionManager.request(HealthProtocol.buildSciSleepFrameRequest(idx)) ?: break
+                    val parsed = HealthProtocol.parseSciSleepFrame(framePkt.body) ?: continue
                     sleepFramesFetched++
                     persistSciSleepFrame(parsed)
                 }
@@ -222,18 +332,47 @@ class BandRepository(
             }
         }
 
-        // 8. Recent 30d workout list (17 07 / 17 08)
+        // 8. HRV history (23 20 / 23 21)
+        connectionManager.request(HealthProtocol.buildHrvCountRequest(windowStart, windowEnd))
+            ?.takeIf { it.isReadableReply() }?.let { countPkt ->
+                val hrvCount = HealthProtocol.parseHrvCount(countPkt.body)
+                var hrvFramesFetched = 0
+                val hrvBatch = ArrayList<HrvSampleEntity>()
+                for (idx in 0 until hrvCount) {
+                    val pkt = connectionManager.request(HealthProtocol.buildHrvFrameRequest(idx)) ?: break
+                    if (!pkt.isReadableReply()) continue
+                    val frame = HealthProtocol.parseHrvFrame(pkt.body) ?: continue
+                    hrvFramesFetched++
+                    for (sample in frame.entries) {
+                        if (!sample.sdnn.isFinite() || !sample.rmssd.isFinite()) continue
+                        hrvBatch.add(
+                            HrvSampleEntity(
+                                startEpochSec = sample.startEpochSec,
+                                endEpochSec = sample.endEpochSec,
+                                algVersion = sample.algVersion,
+                                sdnn = sample.sdnn,
+                                rmssd = sample.rmssd,
+                                frameIndex = frame.index
+                            )
+                        )
+                    }
+                }
+                if (hrvBatch.isNotEmpty()) dao.upsertHrvSamples(hrvBatch)
+                Log.i(TAG, "HRV_SYNC_OK frames=$hrvFramesFetched/$hrvCount samples=${hrvBatch.size}")
+            }
+
+        // 9. Recent 30d workout list (17 07 / 17 08)
         val thirtyDaysStart = (System.currentTimeMillis() / 1000L) - 30L * 86400L
         val nowSec = System.currentTimeMillis() / 1000L
-        connectionManager.request(BandProtocol.buildWorkoutListRequest(thirtyDaysStart, nowSec))?.let { listPkt ->
-            val list = BandProtocol.parseWorkoutList(listPkt.body)
+        connectionManager.request(WorkoutProtocol.buildWorkoutListRequest(thirtyDaysStart, nowSec))?.let { listPkt ->
+            val list = WorkoutProtocol.parseWorkoutList(listPkt.body)
             val workouts = ArrayList<WorkoutSummaryEntity>()
             for (item in list.takeLast(5)) {
-                var summaryPkt = connectionManager.request(BandProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = false))
+                var summaryPkt = connectionManager.request(WorkoutProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = false))
                 if (summaryPkt != null && summaryPkt.errorCode == 123001L) {
-                    summaryPkt = connectionManager.request(BandProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = true))
+                    summaryPkt = connectionManager.request(WorkoutProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = true))
                 }
-                val parsed = summaryPkt?.let { BandProtocol.parseWorkoutSummary(item.recordId, it.body) }
+                val parsed = summaryPkt?.let { WorkoutProtocol.parseWorkoutSummary(item.recordId, it.body) }
                 if (parsed != null) {
                     workouts.add(
                         WorkoutSummaryEntity(

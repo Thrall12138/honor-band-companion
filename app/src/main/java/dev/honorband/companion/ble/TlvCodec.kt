@@ -49,6 +49,11 @@ class TlvCursor(
 
     fun asInt(): Int = TlvCodec.readUnsignedBE(data, valuePos, len).toInt()
 
+    fun asSignedByte(): Int = if (len >= 1) data[valuePos].toInt() else 0
+
+    fun asFloatBE(): Float =
+        if (len == 4) java.lang.Float.intBitsToFloat(asInt()) else Float.NaN
+
     fun asUtf8(): String = String(data, valuePos, len, StandardCharsets.UTF_8)
 }
 
@@ -65,6 +70,14 @@ class TlvBuilder {
         out.write(1)
         out.write(value and 0xFF)
     }
+
+    fun putI8(tag: Int, value: Int): TlvBuilder = putByte(tag, value)
+
+    fun putFloatBE(tag: Int, value: Float): TlvBuilder =
+        putU32BE(tag, value.toRawBits().toLong())
+
+    fun putUtf8(tag: Int, value: String): TlvBuilder =
+        putBytes(tag, value.toByteArray(StandardCharsets.UTF_8))
 
     fun putU16BE(tag: Int, value: Int): TlvBuilder = apply {
         out.write(tag and 0xFF)
