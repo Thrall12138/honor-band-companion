@@ -74,7 +74,7 @@ class Phase1ProtocolAndUploadTest {
     }
 
     @Test
-    fun hrvCountAndFrameDecodeMultipleBigEndianFloatSamples() {
+    fun hrvCountAndFrameDecodeMultipleLittleEndianFloatSamples() {
         assertHex("23 20 01 04 65 53 F1 00 02 04 65 53 F1 78",
             HealthProtocol.buildHrvCountRequest(1_700_000_000L, 1_700_000_120L))
         assertEquals(2, HealthProtocol.parseHrvCount(hex("03 02 00 02")))
@@ -87,15 +87,15 @@ class Phase1ProtocolAndUploadTest {
                     putU32BE(0x04, 1_700_000_000L)
                     putU32BE(0x05, 1_700_000_060L)
                     putByte(0x06, 2)
-                    putBytes(0x07, hex("41 48 00 00"))
-                    putBytes(0x08, hex("40 D0 00 00"))
+                    putBytes(0x07, hex("00 00 48 41"))
+                    putBytes(0x08, hex("00 00 D0 40"))
                 }
                 putContainer(0x83) {
                     putU32BE(0x04, 1_700_000_060L)
                     putU32BE(0x05, 1_700_000_120L)
                     putByte(0x06, 3)
-                    putBytes(0x07, hex("42 88 80 00"))
-                    putBytes(0x08, hex("3E 80 00 00"))
+                    putBytes(0x07, hex("00 80 88 42"))
+                    putBytes(0x08, hex("00 00 80 3E"))
                 }
             }
         }))
@@ -126,13 +126,13 @@ class Phase1ProtocolAndUploadTest {
             }
         }
 
-        val finiteSdnn = "41 48 00 00"
-        val finiteRmssd = "40 D0 00 00"
+        val finiteSdnn = "00 00 48 41"
+        val finiteRmssd = "00 00 D0 40"
         val nonFiniteSamples = listOf(
-            sample("7F C0 00 00", finiteRmssd),
-            sample("7F 80 00 00", finiteRmssd),
-            sample(finiteSdnn, "7F C0 00 00"),
-            sample(finiteSdnn, "7F 80 00 00")
+            sample("00 00 C0 7F", finiteRmssd),
+            sample("00 00 80 7F", finiteRmssd),
+            sample(finiteSdnn, "00 00 C0 7F"),
+            sample(finiteSdnn, "00 00 80 7F")
         )
         val mixedSamples = nonFiniteSamples + listOf(
             sample(null, finiteRmssd),

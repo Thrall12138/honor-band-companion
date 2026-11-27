@@ -17,9 +17,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HrvSampleEntity::class,
         IntensityStateEntity::class,
         WorkoutPaceEntity::class,
+        WorkoutDetailPointEntity::class,
         WatchFaceProjectEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -84,6 +85,30 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS workout_detail_points (
+                        recordId INTEGER NOT NULL,
+                        epochSec INTEGER NOT NULL,
+                        heartRate INTEGER,
+                        speed INTEGER,
+                        stepFreq INTEGER,
+                        calorie INTEGER,
+                        elevation INTEGER,
+                        strideCm INTEGER,
+                        groundContactMs INTEGER,
+                        verticalOscillationMm INTEGER,
+                        frameIndex INTEGER NOT NULL,
+                        PRIMARY KEY(recordId, epochSec)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("DELETE FROM hrv_samples WHERE sdnn <= 0 OR sdnn > 500 OR rmssd <= 0 OR rmssd > 500")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -94,7 +119,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "honor_band_companion.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build().also { instance = it }
             }
     }

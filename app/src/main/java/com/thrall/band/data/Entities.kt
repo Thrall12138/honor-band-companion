@@ -93,6 +93,24 @@ data class WorkoutPaceEntity(
     val paceSeconds: Int
 )
 
+@Entity(
+    tableName = "workout_detail_points",
+    primaryKeys = ["recordId", "epochSec"]
+)
+data class WorkoutDetailPointEntity(
+    val recordId: Int,
+    val epochSec: Long,
+    val heartRate: Int?,
+    val speed: Int?,
+    val stepFreq: Int?,
+    val calorie: Int?,
+    val elevation: Int?,
+    val strideCm: Int?,
+    val groundContactMs: Int?,
+    val verticalOscillationMm: Int?,
+    val frameIndex: Int
+)
+
 @Entity(tableName = "watchface_projects")
 data class WatchFaceProjectEntity(
     @PrimaryKey val projectId: String,

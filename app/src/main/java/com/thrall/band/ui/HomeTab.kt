@@ -2,6 +2,7 @@ package com.thrall.band.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,9 +43,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.ConnectionState
+import com.thrall.band.ble.protocol.SportTypeMapper
 import com.thrall.band.data.DailySummaryEntity
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.HrvSampleEntity
@@ -74,7 +77,8 @@ fun HomeTab(
     latestSleep: SleepSessionEntity?,
     workouts: List<WorkoutSummaryEntity>,
     isSyncing: Boolean,
-    onSyncClick: () -> Unit
+    onSyncClick: () -> Unit,
+    onOpenWorkout: (Int) -> Unit = {}
 ) {
     val steps = dailySummary?.totalSteps ?: 0
     val calories = dailySummary?.totalCalories ?: 0
@@ -332,7 +336,14 @@ fun HomeTab(
         }
 
         // Latest Workout Card
+        val latestWorkout = workouts.firstOrNull()
+        val workoutClick = if (latestWorkout != null) {
+            Modifier.clickable(role = Role.Button) { onOpenWorkout(latestWorkout.recordId) }
+        } else {
+            Modifier
+        }
         Card(
+            modifier = workoutClick.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -343,16 +354,15 @@ fun HomeTab(
                     Text("最近锻炼", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(8.dp))
-                val latestWorkout = workouts.firstOrNull()
                 if (latestWorkout != null) {
                     val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
                     Text(
-                        text = "记录 #${latestWorkout.recordId} · ${fmt.format(Date(latestWorkout.startEpochSec * 1000L))}",
+                        text = "${SportTypeMapper.label(latestWorkout.sportType)} · ${fmt.format(Date(latestWorkout.startEpochSec * 1000L))}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "时长 ${latestWorkout.durationSec / 60} 分 · 距离 ${latestWorkout.distanceMeters} m · ${latestWorkout.calories} 千卡 · 均心率 ${latestWorkout.avgHr} bpm",
+                        text = workoutSummaryMetrics(latestWorkout),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -368,9 +378,20 @@ fun HomeTab(
     }
 }
 
+internal fun workoutSummaryMetrics(workout: WorkoutSummaryEntity): String {
+    val hours = workout.durationSec / 3600
+    val minutes = workout.durationSec / 60 % 60
+    val seconds = workout.durationSec % 60
+    val duration = if (hours > 0) "${hours}小时${minutes}分${seconds}秒" else "${minutes}分${seconds}秒"
+    val distance = String.format(Locale.US, "%.2f km", workout.distanceMeters / 1000f)
+    val avgHr = if (workout.avgHr > 0) " · 平均心率 ${workout.avgHr} bpm" else ""
+    return "$duration · $distance · ${workout.calories} 千卡$avgHr"
+}
+
 @Composable
 private fun HrvRecoveryCard(hrvSamples: List<HrvSampleEntity>) {
-    val latest = hrvSamples.maxByOrNull { it.startEpochSec }
+    val validSamples = hrvSamples.filter { it.sdnn in 0.5f..500f && it.rmssd in 0.5f..500f }
+    val latest = validSamples.maxByOrNull { it.startEpochSec }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -387,7 +408,7 @@ private fun HrvRecoveryCard(hrvSamples: List<HrvSampleEntity>) {
             )
             if (latest == null) {
                 Text(
-                    "等待同步 23 21 HRV 数据",
+                    "暂无有效 HRV 样本",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -399,8 +420,13 @@ private fun HrvRecoveryCard(hrvSamples: List<HrvSampleEntity>) {
                     HrvReading("SDNN", latest.sdnn, Modifier.weight(1f))
                     HrvReading("RMSSD", latest.rmssd, Modifier.weight(1f))
                 }
+                val status = when {
+                    latest.rmssd >= 45f -> "恢复良好"
+                    latest.rmssd >= 25f -> "状态平稳"
+                    else -> "注意休息"
+                }
                 Text(
-                    "已同步 ${hrvSamples.size} 段",
+                    "$status · 已同步 ${validSamples.size} 段",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

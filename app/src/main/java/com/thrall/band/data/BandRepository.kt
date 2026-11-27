@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
+import kotlin.math.roundToInt
 
 data class SyncReport(
     val ok: Boolean,
@@ -52,17 +53,26 @@ class BandRepository(
     val uploadProgress: StateFlow<UploadProgress> = uploadEngine.progress
 
     private val watchFaceProjectWrites = Mutex()
+    private val workoutDetailSync = Mutex()
 
     fun observeLatestDailySummary(): Flow<DailySummaryEntity?> = dao.observeLatestDailySummary()
     fun observeLatestSleepSession(): Flow<SleepSessionEntity?> = dao.observeLatestSleepSession()
     fun observeRecentHrvSamples(): Flow<List<HrvSampleEntity>> = dao.observeRecentHrvSamples()
     fun observeWatchFaceProjects(): Flow<List<WatchFaceProjectEntity>> = watchFaceDao.observeAllProjects()
     fun observeWorkouts(): Flow<List<WorkoutSummaryEntity>> = dao.observeWorkouts()
+    fun observeWorkoutDetailPoints(recordId: Int): Flow<List<WorkoutDetailPointEntity>> = dao.observeWorkoutDetailPoints(recordId)
+    fun observeWorkoutPaces(recordId: Int): Flow<List<WorkoutPaceEntity>> = dao.observeWorkoutPaces(recordId)
     fun observeSleepSegments(daySec: Long): Flow<List<SleepSegmentEntity>> = dao.observeSleepSegments(daySec)
 
     fun observeTodayMinuteSamples(): Flow<List<MinuteSampleEntity>> {
         val (startSec, endSec) = todayAndYesterdayWindowSec()
         return dao.observeMinuteSamples(startSec, endSec)
+    }
+
+    fun observeTodayIntensityStates(): Flow<List<IntensityStateEntity>> {
+        // Keep the query open for intervals saved by later syncs today.
+        val (startSec, endSec) = todayAndYesterdayWindowSec(includeRestOfToday = true)
+        return dao.observeIntensityStates(startSec, endSec)
     }
 
     fun setPaused(paused: Boolean) {
@@ -253,6 +263,7 @@ class BandRepository(
         !isEncrypted && (errorCode < 0 || errorCode == SettingProtocol.STATUS_SUCCESS)
 
     suspend fun syncAll(): SyncReport {
+        dao.deleteInvalidHrvSamples()
         if (!connectionManager.ensureConnected()) {
             return SyncReport(false, "BLE_NOT_READY")
         }
@@ -409,7 +420,7 @@ class BandRepository(
                     val frame = HealthProtocol.parseHrvFrame(pkt.body) ?: continue
                     hrvFramesFetched++
                     for (sample in frame.entries) {
-                        if (!sample.sdnn.isFinite() || !sample.rmssd.isFinite()) continue
+                        if (!(sample.sdnn in 0.5f..500f && sample.rmssd in 0.5f..500f)) continue
                         hrvBatch.add(
                             HrvSampleEntity(
                                 startEpochSec = sample.startEpochSec,
@@ -426,9 +437,29 @@ class BandRepository(
                 Log.i(TAG, "HRV_SYNC_OK frames=$hrvFramesFetched/$hrvCount samples=${hrvBatch.size}")
             }
 
-        // 9. Recent 30d workout list (17 07 / 17 08)
-        val thirtyDaysStart = (System.currentTimeMillis() / 1000L) - 30L * 86400L
+        // 8b. Intensity state history (07 1F / 07 20)
+        connectionManager.request(HealthProtocol.buildStateFrameIndexRequest(windowStart, windowEnd))
+            ?.takeIf { it.isReadableReply() }?.let { countPkt ->
+                val count = HealthProtocol.parseStateFrameCount(countPkt.body)
+                if (count >= 0) {
+                    var fetched = 0
+                    val batch = ArrayList<IntensityStateEntity>()
+                    for (idx in 0 until count.coerceAtMost(32)) {
+                        val pkt = connectionManager.request(HealthProtocol.buildStateFrameRequest(idx)) ?: break
+                        val readablePkt = pkt.takeIf { it.isReadableReply() } ?: continue
+                        fetched++
+                        batch += HealthProtocol.parseStateFrame(readablePkt.body).map { state ->
+                            IntensityStateEntity(state.startEpochSec, state.endEpochSec, state.motionType)
+                        }
+                    }
+                    if (batch.isNotEmpty()) dao.upsertIntensityStates(batch)
+                    Log.i(TAG, "INTENSITY_SYNC_OK frames=$fetched/$count states=${batch.size}")
+                }
+            }
+
+        // 9. Recent 30d workouts and recovery heart rate (17 07 / 08 / 0A / 0C / 18)
         val nowSec = System.currentTimeMillis() / 1000L
+        val thirtyDaysStart = nowSec - 30L * 86400L
         connectionManager.request(WorkoutProtocol.buildWorkoutListRequest(thirtyDaysStart, nowSec))?.let { listPkt ->
             val list = WorkoutProtocol.parseWorkoutList(listPkt.body)
             val workouts = ArrayList<WorkoutSummaryEntity>()
@@ -438,31 +469,101 @@ class BandRepository(
                     summaryPkt = connectionManager.request(WorkoutProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = true))
                 }
                 val parsed = summaryPkt?.let { WorkoutProtocol.parseWorkoutSummary(item.recordId, it.body) }
-                if (parsed != null) {
-                    workouts.add(
-                        WorkoutSummaryEntity(
-                            recordId = parsed.recordId,
-                            sportType = parsed.sportType,
-                            startEpochSec = parsed.startEpochSec,
-                            durationSec = parsed.durationSec,
-                            distanceMeters = parsed.distanceMeters,
-                            calories = parsed.calories,
-                            avgHr = parsed.avgHr,
-                            paceIndex = item.paceIndex
-                        )
-                    )
+                    ?: continue
+                val computedAvgHr = if (item.index > 0 || item.paceIndex > 0) {
+                    fetchAndPersistWorkoutDetails(parsed.recordId, item.index, item.paceIndex)
+                } else {
+                    null
                 }
+                workouts.add(
+                    WorkoutSummaryEntity(
+                        recordId = parsed.recordId,
+                        sportType = parsed.sportType,
+                        startEpochSec = parsed.startEpochSec,
+                        durationSec = parsed.durationSec,
+                        distanceMeters = parsed.distanceMeters,
+                        calories = parsed.calories,
+                        avgHr = parsed.avgHr.takeIf { it > 0 } ?: computedAvgHr ?: 0,
+                        paceIndex = item.paceIndex
+                    )
+                )
             }
             if (workouts.isNotEmpty()) {
                 dao.upsertWorkouts(workouts)
             }
             Log.i(TAG, "WORKOUT_LIST_OK items=${list.size} summaries=${workouts.size}")
         }
+        connectionManager.request(WorkoutProtocol.buildRecoveryHeartRateRequest(thirtyDaysStart, nowSec))
+            ?.takeIf { it.isReadableReply() }?.let { pkt ->
+                val list = WorkoutProtocol.parseRecoveryHeartRate(pkt.body)
+                Log.i(TAG, "RECOVERY_HR_OK count=${list.size}")
+            }
 
         preferences.update { it.copy(lastSyncEpochSec = System.currentTimeMillis() / 1000L) }
         Log.i(TAG, "ROOM_PERSIST_OK")
         Log.i(TAG, "SYNC_COMPLETE")
         return SyncReport(true, "SYNC_COMPLETE")
+    }
+
+    suspend fun syncWorkoutDetail(recordId: Int, detailFrames: Int = 8, paceFrames: Int = 4): Boolean {
+        if (!connectionManager.ensureConnected()) return false
+        fetchAndPersistWorkoutDetails(recordId, detailFrames, paceFrames)
+        return true
+    }
+
+    private suspend fun fetchAndPersistWorkoutDetails(
+        recordId: Int,
+        maxDetailFrames: Int,
+        maxPaceFrames: Int
+    ): Int? = workoutDetailSync.withLock {
+        val allPoints = ArrayList<WorkoutDetailPointEntity>()
+        for (idx in 0 until maxDetailFrames.coerceIn(0, 64)) {
+            val pkt = connectionManager.request(WorkoutProtocol.buildWorkoutDetailRequest(recordId, idx))
+                ?.takeIf { it.isReadableReply() } ?: break
+            val frame = WorkoutProtocol.parseWorkoutDetail(pkt.body) ?: break
+            if (frame.points.isEmpty()) break
+
+            val pointEntities = frame.points.map { point ->
+                val posture = point.runningPostureRaw?.let(WorkoutProtocol::parseRunningPosture)
+                val postureV2 = point.runningPostureV2Raw?.let(WorkoutProtocol::parseRunningPostureV2)
+                    ?.takeIf { it.valid }
+                WorkoutDetailPointEntity(
+                    recordId = recordId,
+                    epochSec = point.epochSec,
+                    heartRate = point.heartRate,
+                    speed = point.speed,
+                    stepFreq = point.stepFreq,
+                    calorie = point.calorie,
+                    elevation = point.elevation,
+                    strideCm = posture?.strideCm,
+                    groundContactMs = posture?.touchGroundTimeMs ?: postureV2?.contactTimeMs,
+                    verticalOscillationMm = postureV2?.verticalOscillationMm,
+                    frameIndex = frame.index
+                )
+            }
+            dao.upsertWorkoutDetailPoints(pointEntities)
+            allPoints += pointEntities
+        }
+
+        val allPaces = ArrayList<WorkoutPaceEntity>()
+        for (idx in 0 until maxPaceFrames.coerceIn(0, 32)) {
+            val pkt = connectionManager.request(WorkoutProtocol.buildWorkoutPaceRequest(recordId, idx))
+                ?.takeIf { it.isReadableReply() } ?: break
+            val paceEntities = WorkoutProtocol.parseWorkoutPace(recordId, pkt.body).map { entry ->
+                WorkoutPaceEntity(
+                    recordId, entry.pointIndex, entry.distance, entry.unit,
+                    entry.pace.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                )
+            }
+            if (paceEntities.isNotEmpty()) dao.upsertWorkoutPaces(paceEntities)
+            allPaces += paceEntities
+        }
+
+        if (allPoints.isNotEmpty() || allPaces.isNotEmpty()) {
+            Log.i(TAG, "WORKOUT_DETAIL_OK recordId=$recordId points=${allPoints.size} paces=${allPaces.size}")
+        }
+        val heartRates = allPoints.mapNotNull { point -> point.heartRate?.takeIf { it in 30..240 } }
+        heartRates.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
     }
 
     private suspend fun persistSciSleepFrame(frame: SciSleepFrameParsed) {
@@ -515,15 +616,17 @@ class BandRepository(
         return cal.timeInMillis / 1000L
     }
 
-    private fun todayAndYesterdayWindowSec(): Pair<Long, Long> {
+    private fun todayAndYesterdayWindowSec(includeRestOfToday: Boolean = false): Pair<Long, Long> {
         val cal = Calendar.getInstance()
-        val end = cal.timeInMillis / 1000L
+        val now = cal.timeInMillis / 1000L
         cal.add(Calendar.DATE, -1)
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
         cal.set(Calendar.MILLISECOND, 0)
         val start = cal.timeInMillis / 1000L
-        return start to end
+        if (!includeRestOfToday) return start to now
+        cal.add(Calendar.DATE, 2)
+        return start to (cal.timeInMillis / 1000L - 1L)
     }
 }

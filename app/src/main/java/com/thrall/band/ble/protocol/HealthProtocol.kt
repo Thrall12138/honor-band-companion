@@ -382,12 +382,14 @@ object HealthProtocol {
                     0x04 -> if (sample.len == 4) start = sample.asUInt()
                     0x05 -> if (sample.len == 4) end = sample.asUInt()
                     0x06 -> if (sample.len == 1) algVersion = sample.asInt()
-                    0x07 -> if (sample.len == 4) sdnn = sample.asFloatBE()
-                    0x08 -> if (sample.len == 4) rmssd = sample.asFloatBE()
+                    0x07 -> sdnn = sample.asFloatLE()
+                    0x08 -> rmssd = sample.asFloatLE()
                 }
             }
             if (!sample.valid) return false
-            if (sdnn == null || rmssd == null || !sdnn.isFinite() || !rmssd.isFinite()) continue
+            if (sdnn == null || rmssd == null || !sdnn.isFinite() || !rmssd.isFinite() ||
+                sdnn <= 0f || rmssd <= 0f
+            ) continue
             if (start < 0 || end < 0 || algVersion < 0) return false
             entries.add(HrvSampleParsed(start, end, algVersion, sdnn, rmssd))
         }

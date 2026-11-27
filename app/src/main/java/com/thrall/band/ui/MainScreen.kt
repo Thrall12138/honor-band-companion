@@ -36,6 +36,10 @@ fun MainScreen(viewModel: MainViewModel) {
     val latestSleep by viewModel.latestSleep.collectAsState()
     val sleepSegments by viewModel.sleepSegments.collectAsState()
     val workouts by viewModel.workouts.collectAsState()
+    val intensityStates by viewModel.intensityStates.collectAsState()
+    val selectedWorkoutId by viewModel.selectedWorkoutId.collectAsState()
+    val selectedWorkoutPoints by viewModel.selectedWorkoutPoints.collectAsState()
+    val selectedWorkoutPaces by viewModel.selectedWorkoutPaces.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val actionMessage by viewModel.actionMessage.collectAsState()
     val lastTestNotifId by viewModel.lastTestNotifId.collectAsState()
@@ -106,13 +110,24 @@ fun MainScreen(viewModel: MainViewModel) {
                     latestSleep = latestSleep,
                     workouts = workouts,
                     isSyncing = isSyncing,
-                    onSyncClick = viewModel::syncNow
+                    onSyncClick = viewModel::syncNow,
+                    onOpenWorkout = { recordId ->
+                        viewModel.selectWorkout(recordId)
+                        selectedTab = 1
+                    }
                 )
                 1 -> TrendsSleepTab(
                     minuteSamples = minuteSamples,
                     hrvSamples = hrvSamples,
                     latestSleep = latestSleep,
-                    sleepSegments = sleepSegments
+                    sleepSegments = sleepSegments,
+                    intensityStates = intensityStates,
+                    workouts = workouts,
+                    selectedWorkoutId = selectedWorkoutId,
+                    selectedWorkoutPoints = selectedWorkoutPoints,
+                    selectedWorkoutPaces = selectedWorkoutPaces,
+                    onSelectWorkout = viewModel::selectWorkout,
+                    onRefreshWorkoutDetail = viewModel::refreshSelectedWorkoutDetail
                 )
                 2 -> WatchFaceStudioTab(
                     metadata = metadata,

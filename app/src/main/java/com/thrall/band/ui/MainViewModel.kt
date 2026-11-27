@@ -14,10 +14,13 @@ import com.thrall.band.ble.protocol.WatchFaceItemParsed
 import com.thrall.band.data.DailySummaryEntity
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.HrvSampleEntity
+import com.thrall.band.data.IntensityStateEntity
 import com.thrall.band.data.MinuteSampleEntity
 import com.thrall.band.data.SleepSegmentEntity
 import com.thrall.band.data.SleepSessionEntity
 import com.thrall.band.data.WatchFaceProjectEntity
+import com.thrall.band.data.WorkoutDetailPointEntity
+import com.thrall.band.data.WorkoutPaceEntity
 import com.thrall.band.data.WorkoutSummaryEntity
 import com.thrall.band.watchface.MagicWfBinaryCompiler
 import com.thrall.band.watchface.MagicWfProjectSpec
@@ -28,6 +31,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -52,6 +57,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val minuteSamples: StateFlow<List<MinuteSampleEntity>> = repository.observeTodayMinuteSamples()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val intensityStates: StateFlow<List<IntensityStateEntity>> = repository.observeTodayIntensityStates()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val latestSleep: StateFlow<SleepSessionEntity?> = repository.observeLatestSleepSession()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -63,6 +71,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val workouts: StateFlow<List<WorkoutSummaryEntity>> = repository.observeWorkouts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _selectedWorkoutId = MutableStateFlow<Int?>(null)
+    val selectedWorkoutId: StateFlow<Int?> = _selectedWorkoutId.asStateFlow()
+
+    private val activeWorkoutId = combine(_selectedWorkoutId, workouts) { selectedId, recentWorkouts ->
+        selectedId ?: recentWorkouts.firstOrNull()?.recordId
+    }.distinctUntilChanged()
+
+    val selectedWorkoutPoints: StateFlow<List<WorkoutDetailPointEntity>> = activeWorkoutId
+        .flatMapLatest { recordId ->
+            if (recordId == null) flowOf(emptyList())
+            else repository.observeWorkoutDetailPoints(recordId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val selectedWorkoutPaces: StateFlow<List<WorkoutPaceEntity>> = activeWorkoutId
+        .flatMapLatest { recordId ->
+            if (recordId == null) flowOf(emptyList())
+            else repository.observeWorkoutPaces(recordId)
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val hrvSamples: StateFlow<List<HrvSampleEntity>> = repository.observeRecentHrvSamples()
@@ -97,6 +126,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val report = repository.syncAll()
             _isSyncing.value = false
             _actionMessage.value = if (report.ok) "数据已同步至本地数据库" else "同步未就绪 (${report.summaryMarker})"
+        }
+    }
+
+    fun selectWorkout(recordId: Int?) {
+        _selectedWorkoutId.value = recordId
+    }
+
+    fun refreshSelectedWorkoutDetail(recordId: Int) {
+        viewModelScope.launch {
+            _actionMessage.value = "正在刷新锻炼详情…"
+            val ok = repository.syncWorkoutDetail(recordId)
+            _actionMessage.value = if (ok) "已完成锻炼详情刷新" else "刷新锻炼详情失败，请检查蓝牙连接"
         }
     }
 

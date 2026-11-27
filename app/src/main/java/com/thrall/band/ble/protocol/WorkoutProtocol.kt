@@ -7,7 +7,10 @@ data class WorkoutListItemParsed(
     val recordId: Int,
     val index: Int,
     val paceIndex: Int,
-    val sectionIndex: Int
+    val sectionIndex: Int,
+    val bloodOxygenIndex: Int = 0,
+    val dataSyncMask: Long = 0L,
+    val extraDataMask: Int = 0
 )
 
 data class WorkoutSummaryParsed(
@@ -21,7 +24,16 @@ data class WorkoutSummaryParsed(
     val status: Int = 0,
     val endEpochSec: Long = 0L,
     val steps: Long = 0L,
-    val speed: Int = 0
+    val speed: Int = 0,
+    val totalRiseHeight: Int = 0,
+    val sportsLoad: Int = 0,
+    val sportsEffect: Int = 0,
+    val recoveryTime: Int = 0,
+    val highestBloodOxygen: Int = 0,
+    val lowestBloodOxygen: Int = 0,
+    val maxCadence: Int = 0,
+    val avgCadence: Int = 0,
+    val midToHighIntensityTime: Int = 0
 ) {
     // The legacy Int properties retain the original 32-bit wire values.
     val durationSecUnsigned: Long get() = Integer.toUnsignedLong(durationSec)
@@ -35,6 +47,50 @@ data class WorkoutPaceParsed(
     val unit: Int,
     val pace: Long,
     val pointIndex: Int
+)
+
+data class WorkoutSectionDetailParsed(
+    val recordId: Int,
+    val distance: Int,
+    val unit: Int,
+    val pace: Long,
+    val pointIndex: Int,
+    val sectionIndex: Int,
+    val sectionNum: Int,
+    val swimType: Int = 0,
+    val pullTimes: Int = 0,
+    val avgSwolf: Int = 0,
+    val swimTime: Long = 0L
+)
+
+data class WorkoutBloodOxygenPointParsed(val intervalSec: Long, val spo2: Int)
+
+data class RecoveryHeartRateParsed(
+    val id: Int,
+    val startEpochSec: Long,
+    val endEpochSec: Long,
+    val oneMinRate: Int,
+    val twoMinRate: Int
+)
+
+data class RunningPostureParsed(
+    val strideCm: Int? = null,
+    val touchGroundTimeMs: Int? = null,
+    val swingAngle: Int? = null,
+    val landingForce: Int? = null,
+    val foreFootStep: Int? = null,
+    val fullFootStep: Int? = null,
+    val backFootStep: Int? = null,
+    val flightTime: Int? = null,
+    val groundFlightPercent: Int? = null,
+    val steppingFrequency: Int? = null
+)
+
+data class RunningPostureV2Parsed(
+    val valid: Boolean,
+    val verticalOscillationMm: Int? = null,
+    val contactTimeMs: Int? = null,
+    val contactBalance: Int? = null
 )
 
 data class WorkoutPointParsed(
@@ -73,6 +129,9 @@ object WorkoutProtocol {
     const val CMD_WORKOUT_SUMMARY = 0x08
     private const val CMD_WORKOUT_DETAIL = 0x0A
     private const val CMD_WORKOUT_PACE = 0x0C
+    private const val CMD_WORKOUT_SECTION_DETAIL = 0x0E
+    private const val CMD_WORKOUT_BLOOD_OXYGEN = 0x14
+    private const val CMD_RECOVERY_HEART_RATE = 0x18
     private val sampleWidths = intArrayOf(1, 2, 1, 2, 2, 4, 0, 2, 2, 4, 4)
     private val postureWidths = intArrayOf(2, 2, 1, 2, 1, 1, 1, 1, 2, 2)
 
@@ -94,18 +153,29 @@ object WorkoutProtocol {
             var idx = 0
             var paceIdx = 0
             var secIdx = 0
+            var bloodOxygenIndex = 0
+            var dataSyncMask = 0L
+            var extraDataMask = 0
             val item = field.children()
             while (item.next()) {
-                if (item.len != 2) continue
-                when (item.tag) {
-                    0x06 -> id = item.asInt()
-                    0x07 -> idx = item.asInt()
-                    0x08 -> paceIdx = item.asInt()
-                    0x09 -> secIdx = item.asInt()
+                when (item.len) {
+                    1 -> if (item.tag == 0x0F) extraDataMask = item.asInt()
+                    2 -> when (item.tag) {
+                        0x06 -> id = item.asInt()
+                        0x07 -> idx = item.asInt()
+                        0x08 -> paceIdx = item.asInt()
+                        0x09 -> secIdx = item.asInt()
+                        0x0C -> bloodOxygenIndex = item.asInt()
+                    }
+                    4 -> if (item.tag == 0x0E) dataSyncMask = item.asUInt()
                 }
             }
             if (!item.valid) return emptyList()
-            if (id >= 0) items.add(WorkoutListItemParsed(id, idx, paceIdx, secIdx))
+            if (id >= 0) {
+                items.add(WorkoutListItemParsed(
+                    id, idx, paceIdx, secIdx, bloodOxygenIndex, dataSyncMask, extraDataMask
+                ))
+            }
         }
         return if (valid && reportedCount != 0) items else emptyList()
     }
@@ -129,6 +199,15 @@ object WorkoutProtocol {
         var calories = 0
         var steps = 0L
         var speed = 0
+        var totalRiseHeight = 0
+        var sportsLoad = 0
+        var sportsEffect = 0
+        var recoveryTime = 0
+        var highestBloodOxygen = 0
+        var lowestBloodOxygen = 0
+        var maxCadence = 0
+        var avgCadence = 0
+        var midToHighIntensityTime = 0
         var found = false
         while (root.next()) {
             if (root.tag != 0x81) continue
@@ -138,11 +217,14 @@ object WorkoutProtocol {
                     1 -> when (inner.tag) {
                         0x03 -> status = inner.asInt()
                         0x14 -> sportType = inner.asInt()
+                        0x3C -> highestBloodOxygen = inner.asInt()
+                        0x3D -> lowestBloodOxygen = inner.asInt()
                         else -> continue
                     }
                     2 -> when (inner.tag) {
                         0x02 -> id = inner.asInt()
                         0x0A -> speed = inner.asInt()
+                        0x11 -> recoveryTime = inner.asInt()
                         else -> continue
                     }
                     4 -> when (inner.tag) {
@@ -152,6 +234,12 @@ object WorkoutProtocol {
                         0x07 -> distanceMeters = inner.asInt()
                         0x08 -> steps = inner.asUInt()
                         0x09 -> durationSec = inner.asInt()
+                        0x0B -> totalRiseHeight = inner.asInt()
+                        0x0D -> sportsLoad = inner.asInt()
+                        0x0E -> sportsEffect = inner.asInt()
+                        0x4B -> maxCadence = inner.asInt()
+                        0x4C -> avgCadence = inner.asInt()
+                        0x6A -> midToHighIntensityTime = inner.asInt()
                         else -> continue
                     }
                     else -> continue
@@ -172,7 +260,16 @@ object WorkoutProtocol {
                 status = status,
                 endEpochSec = endSec,
                 steps = steps,
-                speed = speed
+                speed = speed,
+                totalRiseHeight = totalRiseHeight,
+                sportsLoad = sportsLoad,
+                sportsEffect = sportsEffect,
+                recoveryTime = recoveryTime,
+                highestBloodOxygen = highestBloodOxygen,
+                lowestBloodOxygen = lowestBloodOxygen,
+                maxCadence = maxCadence,
+                avgCadence = avgCadence,
+                midToHighIntensityTime = midToHighIntensityTime
             )
         } else null
     }
@@ -206,6 +303,130 @@ object WorkoutProtocol {
             if (!item.valid) return emptyList()
             if (distance >= 0 && unit >= 0 && pace >= 0 && pointIndex >= 0) {
                 entries.add(WorkoutPaceParsed(recordId, distance, unit, pace, pointIndex))
+            }
+        }
+        return if (valid) entries else emptyList()
+    }
+
+    fun buildWorkoutSectionDetailRequest(recordId: Int, sectionIndex: Int): ByteArray =
+        TlvCodec.buildMessage(SVC_WORKOUT, CMD_WORKOUT_SECTION_DETAIL) {
+            putContainer(0x81) {
+                putU16BE(0x02, recordId)
+                putU16BE(0x08, sectionIndex)
+            }
+        }
+
+    fun parseWorkoutSectionDetail(recordId: Int, body: ByteArray): List<WorkoutSectionDetailParsed> {
+        val entries = mutableListOf<WorkoutSectionDetailParsed>()
+        val valid = readRecordFields(body) { field ->
+            if (field.tag != 0x83) return@readRecordFields
+            var distance = -1
+            var unit = -1
+            var pace = -1L
+            var pointIndex = -1
+            var sectionIndex = -1
+            var sectionNum = -1
+            var swimType = 0
+            var pullTimes = 0
+            var avgSwolf = 0
+            var swimTime = 0L
+            val item = field.children()
+            while (item.next()) {
+                when (item.len) {
+                    1 -> when (item.tag) {
+                        0x05 -> unit = item.asInt()
+                        0x0A -> swimType = item.asInt()
+                    }
+                    2 -> when (item.tag) {
+                        0x04 -> distance = item.asInt()
+                        0x07 -> pointIndex = item.asInt()
+                        0x08 -> sectionIndex = item.asInt()
+                        0x09 -> sectionNum = item.asInt()
+                        0x0B -> pullTimes = item.asInt()
+                        0x0C -> avgSwolf = item.asInt()
+                    }
+                    4 -> when (item.tag) {
+                        0x06 -> pace = item.asUInt()
+                        0x0D -> swimTime = item.asUInt()
+                    }
+                }
+            }
+            if (!item.valid) return emptyList()
+            if (distance >= 0 && unit >= 0 && pace >= 0 && pointIndex >= 0 &&
+                sectionIndex >= 0 && sectionNum >= 0
+            ) {
+                entries.add(WorkoutSectionDetailParsed(
+                    recordId, distance, unit, pace, pointIndex, sectionIndex, sectionNum,
+                    swimType, pullTimes, avgSwolf, swimTime
+                ))
+            }
+        }
+        return if (valid) entries else emptyList()
+    }
+
+    fun buildWorkoutBloodOxygenRequest(recordId: Int, index: Int): ByteArray =
+        TlvCodec.buildMessage(SVC_WORKOUT, CMD_WORKOUT_BLOOD_OXYGEN) {
+            putU16BE(0x01, recordId)
+            putU16BE(0x02, index)
+        }
+
+    fun parseWorkoutBloodOxygen(body: ByteArray): List<WorkoutBloodOxygenPointParsed> {
+        val points = mutableListOf<WorkoutBloodOxygenPointParsed>()
+        val valid = readRecordFields(body) { field ->
+            if (field.tag in 0x83..0x84 && !readBloodOxygenEntry(field, points)) return emptyList()
+        }
+        return if (valid) points else emptyList()
+    }
+
+    private fun readBloodOxygenEntry(
+        entry: TlvCursor,
+        points: MutableList<WorkoutBloodOxygenPointParsed>
+    ): Boolean {
+        var intervalSec = -1L
+        var spo2 = -1
+        val fields = entry.children()
+        while (fields.next()) {
+            when (fields.tag) {
+                0x05 -> if (fields.len == 4) intervalSec = fields.asUInt()
+                0x06 -> if (fields.len == 1) spo2 = fields.asInt()
+                0x84 -> if (entry.tag == 0x83 && !readBloodOxygenEntry(fields, points)) return false
+            }
+        }
+        if (!fields.valid) return false
+        if (intervalSec >= 0 && spo2 >= 0) points.add(WorkoutBloodOxygenPointParsed(intervalSec, spo2))
+        return true
+    }
+
+    fun buildRecoveryHeartRateRequest(startSec: Long, endSec: Long): ByteArray =
+        TlvCodec.buildMessage(SVC_WORKOUT, CMD_RECOVERY_HEART_RATE) {
+            putContainer(0x81) {
+                putU32BE(0x02, startSec)
+                putU32BE(0x03, endSec)
+            }
+        }
+
+    fun parseRecoveryHeartRate(body: ByteArray): List<RecoveryHeartRateParsed> {
+        val entries = mutableListOf<RecoveryHeartRateParsed>()
+        val valid = readRecordFields(body) { field ->
+            if (field.tag != 0x84) return@readRecordFields
+            var id = -1
+            var startSec = -1L
+            var endSec = -1L
+            var oneMinRate: Int? = null
+            var twoMinRate: Int? = null
+            val item = field.children()
+            while (item.next()) {
+                when (item.tag) {
+                    0x05 -> if (item.len == 2) id = item.asInt()
+                    0x06 -> if (item.len == 4) startSec = item.asUInt()
+                    0x07 -> if (item.len == 4) endSec = item.asUInt()
+                    0x08 -> if (item.len == 2) oneMinRate = item.asInt().toShort().toInt()
+                    0x09 -> if (item.len == 2) twoMinRate = item.asInt().toShort().toInt()
+                }
+            }
+            if (!item.valid) return emptyList()
+            if (id >= 0 && startSec >= 0 && endSec >= 0 && oneMinRate != null && twoMinRate != null) {
+                entries.add(RecoveryHeartRateParsed(id, startSec, endSec, oneMinRate, twoMinRate))
             }
         }
         return if (valid) entries else emptyList()
@@ -250,6 +471,53 @@ object WorkoutProtocol {
         }
         return WorkoutDetailFrameParsed(id, index, pointNum, frameType, startSec, intervalSec,
             count, itemLen, bitmap, points)
+    }
+
+    fun parseRunningPosture(raw: ByteArray): RunningPostureParsed? {
+        if (raw.size < 2) return null
+        val subMask = TlvCodec.readUnsignedBE(raw, 0, 2).toInt()
+        val values = arrayOfNulls<Int>(postureWidths.size)
+        var offset = 2
+        for ((bit, width) in postureWidths.withIndex()) {
+            if ((subMask and (1 shl bit)) == 0) continue
+            if (width > raw.size - offset) return null
+            values[bit] = TlvCodec.readUnsignedBE(raw, offset, width).toInt()
+            offset += width
+        }
+        return RunningPostureParsed(
+            strideCm = values[0],
+            touchGroundTimeMs = values[1],
+            swingAngle = values[2],
+            landingForce = values[3],
+            foreFootStep = values[4],
+            fullFootStep = values[5],
+            backFootStep = values[6],
+            flightTime = values[7],
+            groundFlightPercent = values[8],
+            steppingFrequency = values[9]
+        )
+    }
+
+    fun parseRunningPostureV2(raw: ByteArray): RunningPostureV2Parsed? {
+        if (raw.isEmpty()) return null
+        val length = raw[0].toInt() and 0xFF
+        if (length !in 6..raw.size) return null
+        val subMask = TlvCodec.readUnsignedBE(raw, 2, 4).toInt()
+        if (length < 6 + Integer.bitCount(subMask and 0x16) * 2) return null
+
+        var offset = 6
+        fun readMetric(mask: Int): Int? {
+            if ((subMask and mask) == 0) return null
+            val value = TlvCodec.readUnsignedBE(raw, offset, 2).toInt()
+            offset += 2
+            return value
+        }
+        return RunningPostureV2Parsed(
+            valid = raw[1] == 1.toByte(),
+            verticalOscillationMm = readMetric(0x02),
+            contactTimeMs = readMetric(0x04),
+            contactBalance = readMetric(0x10)
+        )
     }
 
     private fun parseWorkoutPoint(
@@ -321,5 +589,32 @@ object WorkoutProtocol {
             }
         }
         return root.valid
+    }
+}
+
+object SportTypeMapper {
+    fun label(sportType: Int): String = when (sportType) {
+        1 -> "户外跑步"
+        2 -> "户外步行"
+        3 -> "户外骑行"
+        4 -> "登山"
+        5 -> "室内跑步"
+        6 -> "泳池游泳"
+        7 -> "室内单车"
+        8 -> "开放水域游泳"
+        9 -> "燃脂跑"
+        10 -> "耐力跑"
+        11 -> "越野跑"
+        12 -> "铁人三项"
+        13 -> "室内步行"
+        14 -> "徒步"
+        15 -> "滑雪"
+        21 -> "跳绳"
+        134 -> "椭圆机"
+        135 -> "划船机"
+        137 -> "瑜伽"
+        140 -> "力量训练"
+        255 -> "自由训练"
+        else -> "运动 #$sportType"
     }
 }

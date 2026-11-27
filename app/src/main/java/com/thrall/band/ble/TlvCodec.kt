@@ -54,6 +54,15 @@ class TlvCursor(
     fun asFloatBE(): Float =
         if (len == 4) java.lang.Float.intBitsToFloat(asInt()) else Float.NaN
 
+    fun asFloatLE(): Float {
+        if (len != 4) return Float.NaN
+        val bits = (data[valuePos].toInt() and 0xFF) or
+            ((data[valuePos + 1].toInt() and 0xFF) shl 8) or
+            ((data[valuePos + 2].toInt() and 0xFF) shl 16) or
+            ((data[valuePos + 3].toInt() and 0xFF) shl 24)
+        return java.lang.Float.intBitsToFloat(bits)
+    }
+
     fun asUtf8(): String = String(data, valuePos, len, StandardCharsets.UTF_8)
 }
 
@@ -75,6 +84,16 @@ class TlvBuilder {
 
     fun putFloatBE(tag: Int, value: Float): TlvBuilder =
         putU32BE(tag, value.toRawBits().toLong())
+
+    fun putFloatLE(tag: Int, value: Float): TlvBuilder = apply {
+        val bits = value.toRawBits()
+        out.write(tag and 0xFF)
+        out.write(4)
+        out.write(bits and 0xFF)
+        out.write((bits ushr 8) and 0xFF)
+        out.write((bits ushr 16) and 0xFF)
+        out.write((bits ushr 24) and 0xFF)
+    }
 
     fun putUtf8(tag: Int, value: String): TlvBuilder =
         putBytes(tag, value.toByteArray(StandardCharsets.UTF_8))
