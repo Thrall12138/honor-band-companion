@@ -1,0 +1,23 @@
+# Local SDK & signing secrets
+local.properties
+signing/
+*.p12
+*.jks
+*.keystore
+keystore.properties
+
+# Build outputs & binaries
+*.apk
+*.aab
+*.ap_
+*.dex
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
