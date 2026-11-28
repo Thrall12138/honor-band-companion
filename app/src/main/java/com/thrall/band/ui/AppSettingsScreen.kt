@@ -2,28 +2,53 @@ package com.thrall.band.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.thrall.band.data.AppAppearance
 import com.thrall.band.data.ColorStandard
 import com.thrall.band.data.ColorStyle
+import com.thrall.band.ui.theme.monetScheme
+import com.thrall.band.ui.theme.wallpaperThemeSeed
 
 private enum class AppearanceOption { SEED, STYLE, STANDARD }
 
@@ -56,7 +81,7 @@ internal fun AppSettingsScreen(appearance: AppAppearance, viewModel: MainViewMod
     ) {
         SettingsPanel {
             SettingsLabel("主题设置")
-            SettingLink("莫奈主题色", themeSeeds.firstOrNull { it.second == appearance.seed }?.first) {
+            SettingLink("主题色") {
                 option = AppearanceOption.SEED
             }
             SettingDivider()
@@ -88,7 +113,7 @@ internal fun AppSettingsScreen(appearance: AppAppearance, viewModel: MainViewMod
 
     val activeOption = option ?: return
     val title = when (activeOption) {
-        AppearanceOption.SEED -> "莫奈主题色"
+        AppearanceOption.SEED -> "主题色"
         AppearanceOption.STYLE -> "色彩风格"
         AppearanceOption.STANDARD -> "色彩标准"
     }
@@ -98,11 +123,9 @@ internal fun AppSettingsScreen(appearance: AppAppearance, viewModel: MainViewMod
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()).selectableGroup()) {
                 when (activeOption) {
-                    AppearanceOption.SEED -> themeSeeds.forEach { (name, color) ->
-                        SettingChoice(name, appearance.seed == color) {
-                            viewModel.updateAppearance { it.copy(seed = color) }
-                            option = null
-                        }
+                    AppearanceOption.SEED -> ThemeColorChoices(appearance) { seed ->
+                        viewModel.updateAppearance { it.copy(seed = seed) }
+                        option = null
                     }
                     AppearanceOption.STYLE -> ColorStyle.entries.forEach { style ->
                         SettingChoice(style.label, appearance.style == style) {
@@ -121,4 +144,55 @@ internal fun AppSettingsScreen(appearance: AppAppearance, viewModel: MainViewMod
         },
         confirmButton = { TextButton(onClick = { option = null }) { Text("关闭") } }
     )
+}
+
+@Composable
+private fun ThemeColorChoices(appearance: AppAppearance, onSelect: (Int?) -> Unit) {
+    val context = LocalContext.current
+    val wallpaperSeed = wallpaperThemeSeed(context)
+    val dark = isSystemInDarkTheme()
+    val appColors = MaterialTheme.colorScheme
+
+    themeSeeds.chunked(3).forEach { row ->
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            row.forEach { (name, seed) ->
+                val colors = remember(seed, wallpaperSeed, appearance.style, appearance.standard, dark) {
+                    monetScheme(seed ?: wallpaperSeed, appearance.style, appearance.standard, dark)
+                }
+                val selected = appearance.seed == seed
+                Box(
+                    Modifier.size(64.dp).clip(CircleShape)
+                        .selectable(selected, role = Role.RadioButton, onClick = { onSelect(seed) })
+                        .semantics { contentDescription = name }
+                        .border(BorderStroke(
+                            if (selected) 2.dp else 1.dp,
+                            if (selected) appColors.primary else appColors.outlineVariant
+                        ), CircleShape)
+                        .padding(5.dp)
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxWidth().weight(1f).background(Color(colors.primary)))
+                        Row(Modifier.fillMaxWidth().weight(1f)) {
+                            Box(Modifier.weight(1f).fillMaxSize().background(Color(colors.secondaryContainer)))
+                            Box(Modifier.weight(1f).fillMaxSize().background(Color(colors.tertiaryContainer)))
+                        }
+                    }
+                    if (selected || seed == null) {
+                        Icon(
+                            if (selected) Icons.Rounded.Check else Icons.Rounded.Wallpaper,
+                            contentDescription = null,
+                            tint = Color(colors.onPrimary),
+                            modifier = Modifier.size(26.dp)
+                                .background(Color(colors.primary), CircleShape).padding(4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

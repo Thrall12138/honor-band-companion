@@ -165,12 +165,14 @@ class LinkV2StreamAssembler(
             val expectedCrc = ((bytes[offset + totalFrameLen - 2].toInt() and 0xFF) shl 8) or
                 (bytes[offset + totalFrameLen - 1].toInt() and 0xFF)
             val actualCrc = LinkV2Codec.crc16Xmodem(bytes, offset, totalFrameLen - 2)
-            if (expectedCrc != actualCrc) {
+            val ctrl = bytes[offset + 3].toInt() and 0xFF
+            if (expectedCrc != actualCrc &&
+                !(expectedCrc == 0 && ctrl == 0 && lenField == 6 && isFindPhoneEvent(bytes, offset + 4))
+            ) {
                 onProtocolWarning("CRC_MISMATCH")
                 offset++
                 continue
             }
-            val ctrl = bytes[offset + 3].toInt() and 0xFF
             handleFrame(ctrl, bytes, offset + 4, lenField - 1)
             offset += totalFrameLen
         }
@@ -179,6 +181,14 @@ class LinkV2StreamAssembler(
             rxBuffer.write(bytes, offset, bytes.size - offset)
         }
     }
+
+    // Band 11 Pro firmware 20.1.0.48 emits the two fixed Find Phone events with a zero CRC field.
+    private fun isFindPhoneEvent(bytes: ByteArray, offset: Int): Boolean =
+        bytes[offset] == 0x0B.toByte() &&
+            bytes[offset + 1] == 0x01.toByte() &&
+            bytes[offset + 2] == 0x01.toByte() &&
+            bytes[offset + 3] == 0x01.toByte() &&
+            (bytes[offset + 4] == 0x01.toByte() || bytes[offset + 4] == 0x02.toByte())
 
     private fun handleFrame(ctrl: Int, buf: ByteArray, bodyOffset: Int, bodyLen: Int) {
         when (ctrl) {

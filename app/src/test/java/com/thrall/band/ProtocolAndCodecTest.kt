@@ -8,6 +8,10 @@ import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.MotionMetric
 import com.thrall.band.ble.TlvBuilder
 import com.thrall.band.ble.TlvCodec
+import com.thrall.band.ble.protocol.SettingProtocol
+import com.thrall.band.data.ColorStandard
+import com.thrall.band.data.ColorStyle
+import com.thrall.band.ui.theme.monetScheme
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -55,6 +59,50 @@ class ProtocolAndCodecTest {
         assertEquals(0x27, packets[0].serviceId)
         assertEquals(0x01, packets[0].commandId)
         assertArrayEquals(largeBody, packets[0].body)
+    }
+
+    @Test
+    fun findPhoneFirmwareFramesWithZeroChecksumReachTheEventParser() {
+        val start = byteArrayOf(0x5a, 0x00, 0x06, 0x00, 0x0b, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00)
+        val stop = start.copyOf().also { it[8] = 0x02 }
+        val packets = mutableListOf<MbbPacket>()
+        val warnings = mutableListOf<String>()
+        val assembler = LinkV2StreamAssembler({ packets.add(it) }, { warnings.add(it) })
+        assembler.feed(start.copyOfRange(0, 6))
+        assembler.feed(start.copyOfRange(6, start.size) + stop)
+        assertTrue(warnings.isEmpty())
+        assertEquals(listOf(true, false), packets.map {
+            assertEquals(0x0b, it.serviceId)
+            assertEquals(0x01, it.commandId)
+            SettingProtocol.parseFindPhoneEvent(it.body)
+        })
+
+        packets.clear()
+        val corruptedFrames = listOf(
+            start.copyOf().also { it[3] = 0x01 },
+            start.copyOf().also { it[4] = 0x07 },
+            start.copyOf().also { it[5] = 0x02 },
+            start.copyOf().also { it[7] = 0x02 },
+            start.copyOf().also { it[8] = 0x03 },
+            start.copyOf().also { it[10] = 0x01 }
+        )
+        corruptedFrames.forEach { assembler.feed(it) }
+        assertTrue(packets.isEmpty())
+        assertEquals(List(corruptedFrames.size) { "CRC_MISMATCH" }, warnings)
+        assembler.feed(LinkV2Codec.packSingleFrame(byteArrayOf(0x0b, 0x01, 0x01, 0x01, 0x01)))
+        assertEquals(true, SettingProtocol.parseFindPhoneEvent(packets.single().body))
+    }
+
+    @Test
+    fun homeCardSurfaceStandsApartFromTheBackgroundAcrossThemeOptions() {
+        for (style in ColorStyle.entries) {
+            for (standard in ColorStandard.entries) {
+                for (dark in listOf(false, true)) {
+                    val scheme = monetScheme(0xff3568c0.toInt(), style, standard, dark)
+                    assertTrue(scheme.surfaceContainerHigh != scheme.background)
+                }
+            }
+        }
     }
 
     @Test
