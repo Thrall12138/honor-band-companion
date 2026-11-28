@@ -51,6 +51,7 @@ import com.thrall.band.data.HealthDayWindow
 import com.thrall.band.data.HrvSampleEntity
 import com.thrall.band.data.WorkoutDetailPointEntity
 import com.thrall.band.data.WorkoutPaceEntity
+import com.thrall.band.data.WorkoutRecoveryEntity
 import com.thrall.band.data.WorkoutSummaryEntity
 import com.thrall.band.data.recordedActivityHours
 import com.thrall.band.ui.theme.HealthBlue
@@ -64,6 +65,7 @@ import com.thrall.band.ui.theme.HealthTeal
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -75,10 +77,12 @@ internal fun HealthDetailScreen(
     selectedWorkoutId: Int?,
     workoutPoints: List<WorkoutDetailPointEntity>,
     workoutPaces: List<WorkoutPaceEntity>,
+    workoutRecovery: WorkoutRecoveryEntity?,
+    zone: ZoneId,
     onSelectWorkout: (Int) -> Unit,
     onRefreshWorkout: (Int) -> Unit
 ) {
-    val window = remember(day.date) { HealthDayWindow(day.date) }
+    val window = remember(day.date, zone) { HealthDayWindow(day.date, zone) }
     val scrollState = rememberScrollState()
     LaunchedEffect(day.date) { scrollState.scrollTo(0) }
     Column(
@@ -112,7 +116,7 @@ internal fun HealthDetailScreen(
             HealthMetric.HRV -> HrvTrendCard(day.hrv, window)
             HealthMetric.SLEEP -> SleepDetails(day)
             HealthMetric.WORKOUT -> WorkoutHistorySection(
-                day.workouts, selectedWorkoutId, workoutPoints, workoutPaces, onSelectWorkout, onRefreshWorkout
+                day.workouts, selectedWorkoutId, workoutPoints, workoutPaces, workoutRecovery, onSelectWorkout, onRefreshWorkout
             )
         }
     }
@@ -409,6 +413,7 @@ private fun WorkoutHistorySection(
     selectedWorkoutId: Int?,
     detailPoints: List<WorkoutDetailPointEntity>,
     paces: List<WorkoutPaceEntity>,
+    recovery: WorkoutRecoveryEntity?,
     onSelectWorkout: (Int) -> Unit,
     onRefreshWorkoutDetail: (Int) -> Unit
 ) {
@@ -465,6 +470,13 @@ private fun WorkoutHistorySection(
                             modifier = Modifier.bringIntoViewRequester(requester)
                                 .onGloballyPositioned { detailPlaced = true }
                         )
+                        if (recovery?.recordId == workout.recordId &&
+                            recovery.startEpochSec in workout.startEpochSec..(workout.startEpochSec + workout.durationSec + 600)) {
+                            DetailCard("恢复心率") {
+                                Text("1 分钟 ${recovery.oneMinute} 次/分")
+                                Text("2 分钟 ${recovery.twoMinutes} 次/分")
+                            }
+                        }
                         LaunchedEffect(selectedWorkoutId, detailPlaced) {
                             if (selectedWorkoutId != null && detailPlaced) requester.bringIntoView()
                         }

@@ -47,6 +47,14 @@ class MainActivity : ComponentActivity() {
         handleAutoSyncIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        val app = application as BandCompanionApp
+        app.syncCoordinator.refreshCalendar()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED) app.connectionManager.ensureConnectedAsync()
+    }
+
     private fun handleAutoSyncIntent(intent: Intent?) {
         val extras = intent?.extras ?: return
         val autoSync = extras.getBoolean("auto_sync", false) ||

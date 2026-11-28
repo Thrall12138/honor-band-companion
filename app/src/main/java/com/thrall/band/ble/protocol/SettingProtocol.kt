@@ -178,7 +178,7 @@ object SettingProtocol {
         val absMinutes = abs(offsetMinutes)
         val hours = (absMinutes / 60) and 0x7F
         val mins = absMinutes % 60
-        return (signBit or hours) to (signBit or mins)
+        return (signBit or hours) to mins
     }
 
     fun buildSetTimeClockRequest(

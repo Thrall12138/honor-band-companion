@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -41,6 +42,8 @@ enum class ConnectionState {
     PERMISSION_REQUIRED,
     BAND_NOT_FOUND
 }
+
+internal data class BandSession(val generation: Long, val deviceKey: String)
 
 /**
  * Single-process GATT client mirroring stock Honor Health's zero-polling connection model:
@@ -64,6 +67,9 @@ class BandConnectionManager(private val context: Context) : BandTransport {
 
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+    private val _session = MutableStateFlow<BandSession?>(null)
+    internal val session = _session.asStateFlow()
+    private var sessionGeneration = 0L
 
     private val _incomingPackets = MutableSharedFlow<MbbPacket>(extraBufferCapacity = 64)
     override val incomingPackets: SharedFlow<MbbPacket> = _incomingPackets.asSharedFlow()
@@ -104,7 +110,10 @@ class BandConnectionManager(private val context: Context) : BandTransport {
             return
         }
         scope.launch {
-            ensureConnected()
+            if (!ensureConnected() && _connectionState.value == ConnectionState.DISCONNECTED) {
+                delay(2_000)
+                if (_connectionState.value == ConnectionState.DISCONNECTED) ensureConnected()
+            }
         }
     }
 
@@ -120,7 +129,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
                 Log.w(TAG, "PERMISSION_MISSING")
                 return false
             }
-            if (_connectionState.value == ConnectionState.READY && gatt != null && txChar != null) {
+            if (_connectionState.value == ConnectionState.READY && _session.value != null && gatt != null && txChar != null) {
                 return true
             }
             val activeDeferred = readyDeferred
@@ -184,8 +193,24 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     override suspend fun request(mbbPayload: ByteArray, timeoutMs: Long): MbbPacket? {
         if (mbbPayload.size < 2) return null
         if (!ensureConnected()) return null
+        val current = session.value ?: return null
+        return requestInSession(current, mbbPayload, timeoutMs)
+    }
+
+    internal fun transportFor(session: BandSession): BandTransport = object : BandTransport {
+        override val incomingPackets = this@BandConnectionManager.incomingPackets
+        override suspend fun ensureConnected() = this@BandConnectionManager.session.value == session
+        override suspend fun request(mbbPayload: ByteArray, timeoutMs: Long) =
+            requestInSession(session, mbbPayload, timeoutMs)
+        override suspend fun sendNoReply(mbbPayload: ByteArray) = sendInSession(session, mbbPayload)
+    }
+
+    private suspend fun requestInSession(
+        session: BandSession, mbbPayload: ByteArray, timeoutMs: Long
+    ): MbbPacket? {
+        if (mbbPayload.size < 2) return null
         return requestMutex.withLock {
-            if (_connectionState.value != ConnectionState.READY) return@withLock null
+            if (_session.value != session) return@withLock null
             val activeGatt = gatt ?: return@withLock null
             val activeTx = txChar ?: return@withLock null
             val svc = mbbPayload[0].toInt() and 0xFF
@@ -200,7 +225,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
                 if (!writeMbbPayload(activeGatt, activeTx, mbbPayload)) return@withLock null
                 withTimeoutOrNull(timeoutMs) {
                     reply.await()
-                }.also {
+                }.takeIf { _session.value == session }.also {
                     if (!reply.isCompleted) Log.w(TAG, "REQ_TIMEOUT svc=$svc cmd=$cmd")
                 }
             } finally {
@@ -215,7 +240,12 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     }
 
     override suspend fun sendNoReply(mbbPayload: ByteArray): Boolean {
-        if (mbbPayload.size < 2 || _connectionState.value != ConnectionState.READY) return false
+        val current = session.value ?: return false
+        return sendInSession(current, mbbPayload)
+    }
+
+    private suspend fun sendInSession(session: BandSession, mbbPayload: ByteArray): Boolean {
+        if (mbbPayload.size < 2 || _session.value != session || _connectionState.value != ConnectionState.READY) return false
         val activeGatt = gatt ?: return false
         val activeTx = txChar ?: return false
         return writeMbbPayload(activeGatt, activeTx, mbbPayload)
@@ -296,6 +326,8 @@ class BandConnectionManager(private val context: Context) : BandTransport {
         mainHandler.post {
             if (expectedGatt != null && gatt !== expectedGatt) return@post
             if (expectedReady != null && (readyDeferred !== expectedReady || expectedReady.isCompleted)) return@post
+            val hadSession = _session.value != null
+            _session.value = null
             closeGattOnly()
             synchronized(assembler) { assembler.reset() }
             val reply = synchronized(replyLock) {
@@ -309,6 +341,11 @@ class BandConnectionManager(private val context: Context) : BandTransport {
             readyDeferred?.complete(false)
             readyDeferred = null
             _connectionState.value = targetState
+            if (hadSession && targetState == ConnectionState.DISCONNECTED) {
+                mainHandler.postDelayed({
+                    if (_connectionState.value == ConnectionState.DISCONNECTED) ensureConnectedAsync()
+                }, 2_000L)
+            }
         }
     }
 
@@ -330,6 +367,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
         return matched
     }
 
+    @SuppressLint("MissingPermission")
     private fun handleIncomingPacket(packet: MbbPacket) {
         if (packet.serviceId == BandProtocol.SVC_SETTING &&
             packet.commandId == BandProtocol.CMD_LINK_NEGOTIATE &&
@@ -337,8 +375,10 @@ class BandConnectionManager(private val context: Context) : BandTransport {
         ) {
             val negotiated = BandProtocol.parseLinkNegotiate(packet.body)
             if (negotiated != null) {
+                val device = gatt?.device ?: return
                 maxFrameSize = negotiated.maxFrameSize
                 linkMtuSize = negotiated.mtuSize
+                _session.value = BandSession(++sessionGeneration, device.address)
                 _connectionState.value = ConnectionState.READY
                 Log.i(TAG, "LINK_READY proto=${negotiated.protocolVersion} maxFrame=${negotiated.maxFrameSize}")
                 readyDeferred?.complete(true)

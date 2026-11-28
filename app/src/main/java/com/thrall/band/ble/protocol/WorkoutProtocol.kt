@@ -143,7 +143,9 @@ object WorkoutProtocol {
             }
         }
 
-    fun parseWorkoutList(body: ByteArray): List<WorkoutListItemParsed> {
+    fun parseWorkoutList(body: ByteArray): List<WorkoutListItemParsed> = parseWorkoutListResult(body).orEmpty()
+
+    internal fun parseWorkoutListResult(body: ByteArray): List<WorkoutListItemParsed>? {
         val items = ArrayList<WorkoutListItemParsed>()
         var reportedCount = -1
         val valid = readRecordFields(body) { field ->
@@ -170,14 +172,18 @@ object WorkoutProtocol {
                     4 -> if (item.tag == 0x0E) dataSyncMask = item.asUInt()
                 }
             }
-            if (!item.valid) return emptyList()
+            if (!item.valid) return null
             if (id >= 0) {
                 items.add(WorkoutListItemParsed(
                     id, idx, paceIdx, secIdx, bloodOxygenIndex, dataSyncMask, extraDataMask
                 ))
             }
         }
-        return if (valid && reportedCount != 0) items else emptyList()
+        if (!valid) return null
+        // Empty lists on this firmware may carry one placeholder item.
+        if (reportedCount == 0) return emptyList()
+        if (reportedCount >= 0) return items.takeIf { it.size == reportedCount }
+        return items.takeIf { it.isNotEmpty() || TlvCodec.readStatus7F(body) == SettingProtocol.STATUS_SUCCESS }
     }
 
     fun buildWorkoutSummaryRequest(recordId: Int, useContainer81: Boolean = false): ByteArray =
@@ -283,9 +289,18 @@ object WorkoutProtocol {
             }
         }
 
-    fun parseWorkoutPace(recordId: Int, body: ByteArray): List<WorkoutPaceParsed> {
+    fun parseWorkoutPace(recordId: Int, body: ByteArray): List<WorkoutPaceParsed> =
+        parseWorkoutPaceResult(recordId, body).orEmpty()
+
+    internal fun parseWorkoutPaceResult(
+        recordId: Int, body: ByteArray, expectedIndex: Int? = null
+    ): List<WorkoutPaceParsed>? {
         val entries = mutableListOf<WorkoutPaceParsed>()
+        var receivedId: Int? = null
+        var receivedIndex: Int? = null
         val valid = readRecordFields(body) { field ->
+            if (field.tag == 0x02 && field.len == 2) receivedId = field.asInt()
+            if (field.tag == 0x08 && field.len == 2) receivedIndex = field.asInt()
             if (field.tag != 0x83) return@readRecordFields
             val item = field.children()
             var distance = -1
@@ -300,12 +315,16 @@ object WorkoutProtocol {
                     0x07 -> if (item.len == 2) pointIndex = item.asInt()
                 }
             }
-            if (!item.valid) return emptyList()
+            if (!item.valid) return null
             if (distance >= 0 && unit >= 0 && pace >= 0 && pointIndex >= 0) {
                 entries.add(WorkoutPaceParsed(recordId, distance, unit, pace, pointIndex))
             }
         }
-        return if (valid) entries else emptyList()
+        if (!valid || (receivedId != null && receivedId != recordId) ||
+            (expectedIndex != null && receivedIndex != null && receivedIndex != expectedIndex)) return null
+        // A short exercise can have a pace page with only the echoed record and page number.
+        val emptyPage = receivedId == recordId && receivedIndex != null
+        return entries.takeIf { it.isNotEmpty() || emptyPage || TlvCodec.readStatus7F(body) == SettingProtocol.STATUS_SUCCESS }
     }
 
     fun buildWorkoutSectionDetailRequest(recordId: Int, sectionIndex: Int): ByteArray =
@@ -405,9 +424,14 @@ object WorkoutProtocol {
             }
         }
 
-    fun parseRecoveryHeartRate(body: ByteArray): List<RecoveryHeartRateParsed> {
+    fun parseRecoveryHeartRate(body: ByteArray): List<RecoveryHeartRateParsed> =
+        parseRecoveryHeartRateResult(body).orEmpty()
+
+    internal fun parseRecoveryHeartRateResult(body: ByteArray): List<RecoveryHeartRateParsed>? {
         val entries = mutableListOf<RecoveryHeartRateParsed>()
+        var empty = false
         val valid = readRecordFields(body) { field ->
+            if (field.tag == 0x01 && field.len in 1..2 && field.asInt() == 0) empty = true
             if (field.tag != 0x84) return@readRecordFields
             var id = -1
             var startSec = -1L
@@ -424,12 +448,12 @@ object WorkoutProtocol {
                     0x09 -> if (item.len == 2) twoMinRate = item.asInt().toShort().toInt()
                 }
             }
-            if (!item.valid) return emptyList()
-            if (id >= 0 && startSec >= 0 && endSec >= 0 && oneMinRate != null && twoMinRate != null) {
+            if (!item.valid) return null
+            if (id >= 0 && startSec >= 0 && endSec >= startSec && oneMinRate != null && twoMinRate != null) {
                 entries.add(RecoveryHeartRateParsed(id, startSec, endSec, oneMinRate, twoMinRate))
-            }
+            } else return null
         }
-        return if (valid) entries else emptyList()
+        return entries.takeIf { valid && (it.isNotEmpty() || empty || TlvCodec.readStatus7F(body) == SettingProtocol.STATUS_SUCCESS) }
     }
 
     fun buildWorkoutDetailRequest(recordId: Int, index: Int): ByteArray =

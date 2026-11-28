@@ -32,6 +32,7 @@ internal object HealthDataImporter {
         added += dao.restoreIntensityStates(backup.intensityStates).count { it != -1L }
         added += dao.restoreWorkoutPaces(backup.workoutPaces).count { it != -1L }
         added += dao.restoreWorkoutDetailPoints(backup.workoutDetailPoints).count { it != -1L }
+        added += dao.restoreWorkoutRecovery(backup.workoutRecovery).count { it != -1L }
         added
     }
 
@@ -144,6 +145,12 @@ internal object HealthDataImporter {
                     groundContactMs = row.optionalInt("groundContactMs"),
                     verticalOscillationMm = row.optionalInt("verticalOscillationMm"),
                     frameIndex = row.int("frameIndex")
+                )
+            },
+            workoutRecovery = fields("workoutRecovery", optional = true).map { row ->
+                WorkoutRecoveryEntity(
+                    row.int("recordId"), row.long("startEpochSec"), row.long("endEpochSec"),
+                    row.int("oneMinute"), row.int("twoMinutes")
                 )
             }
         )

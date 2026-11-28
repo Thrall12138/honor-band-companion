@@ -2,6 +2,7 @@ package com.thrall.band.ui
 
 import android.app.Application
 import android.net.Uri
+import android.text.format.DateFormat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -20,6 +21,9 @@ import com.thrall.band.data.HealthDay
 import com.thrall.band.data.WatchFaceProjectEntity
 import com.thrall.band.data.WorkoutDetailPointEntity
 import com.thrall.band.data.WorkoutPaceEntity
+import com.thrall.band.data.WorkoutRecoveryEntity
+import com.thrall.band.data.SyncDataset
+import com.thrall.band.data.SyncOutcome
 import com.thrall.band.watchface.MagicWfBinaryCompiler
 import com.thrall.band.watchface.MagicWfProjectSpec
 import kotlinx.coroutines.CancellationException
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -44,6 +49,8 @@ import java.time.LocalDate
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as BandCompanionApp
     private val repository = app.repository
+    private val syncCoordinator = app.syncCoordinator
+    internal val phoneCalendar = syncCoordinator.calendar
     private val watchFaceProjectAssets = Mutex()
     private val watchFaceRefresh = Mutex()
 
@@ -57,20 +64,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAppearance(transform: (AppAppearance) -> AppAppearance) = app.appearanceStore.update(transform)
 
-    private val _selectedHistoryDate = MutableStateFlow(LocalDate.now())
+    private val _selectedHistoryDate = MutableStateFlow(phoneCalendar.value.today)
     val selectedHistoryDate: StateFlow<LocalDate> = _selectedHistoryDate.asStateFlow()
 
-    internal val selectedDay: StateFlow<HealthDay> = _selectedHistoryDate
-        .flatMapLatest(repository::observeHealthDay)
+    internal val selectedDay: StateFlow<HealthDay> = combine(
+        _selectedHistoryDate, phoneCalendar.map { it.zone }.distinctUntilChanged()
+    ) { date, zone -> date to zone }
+        .flatMapLatest { (date, zone) -> repository.observeHealthDay(date, zone) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HealthDay(_selectedHistoryDate.value))
 
     private val _selectedWorkoutId = MutableStateFlow<Int?>(null)
     val selectedWorkoutId: StateFlow<Int?> = _selectedWorkoutId.asStateFlow()
 
-    private val activeWorkoutId = combine(_selectedWorkoutId, selectedDay, selectedHistoryDate) { selectedId, day, date ->
+    private val activeWorkout = combine(_selectedWorkoutId, selectedDay, selectedHistoryDate) { selectedId, day, date ->
         val workouts = day.takeIf { it.date == date }?.workouts.orEmpty()
-        workouts.firstOrNull { it.recordId == selectedId }?.recordId ?: workouts.firstOrNull()?.recordId
+        workouts.firstOrNull { it.recordId == selectedId } ?: workouts.firstOrNull()
     }.distinctUntilChanged()
+    private val activeWorkoutId = activeWorkout.map { it?.recordId }.distinctUntilChanged()
+
+    val selectedWorkoutRecovery: StateFlow<WorkoutRecoveryEntity?> = activeWorkout
+        .flatMapLatest { workout -> if (workout == null) flowOf(null) else repository.observeWorkoutRecovery(workout) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val selectedWorkoutPoints: StateFlow<List<WorkoutDetailPointEntity>> = activeWorkoutId
         .flatMapLatest { recordId ->
@@ -104,19 +118,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
 
-    fun syncNow() {
-        if (_isSyncing.value) return
+    init {
         viewModelScope.launch {
-            _isSyncing.value = true
-            _actionMessage.value = "正在同步手环数据…"
-            val report = repository.syncAll()
-            _isSyncing.value = false
-            _actionMessage.value = if (report.ok) "数据已同步至本地数据库" else "同步未就绪 (${report.summaryMarker})"
+            var last = phoneCalendar.value.today
+            phoneCalendar.collect { calendar ->
+                if (calendar.today != last) {
+                    if (_selectedHistoryDate.value == last) selectHistoryDate(calendar.today)
+                    else if (_selectedHistoryDate.value > calendar.today) selectHistoryDate(calendar.today)
+                    last = calendar.today
+                }
+            }
+        }
+    }
+
+    fun syncNow() {
+        if (!_isSyncing.compareAndSet(expect = false, update = true)) return
+        viewModelScope.launch {
+            try {
+                val report = syncCoordinator.syncHealth()
+                val failed = report.outcomes.filterValues { it == SyncOutcome.FAILED }.keys
+                val unsupported = report.outcomes.filterValues { it == SyncOutcome.UNSUPPORTED }.keys
+                _actionMessage.value = when {
+                    !report.connected -> "手环连接已断开，下次连接时会补拉"
+                    failed.isNotEmpty() -> "这些数据待补拉：${failed.joinToString("、") { it.label }}"
+                    unsupported.isNotEmpty() -> "同步完成 · 手环不支持${unsupported.joinToString("、") { it.label }}"
+                    report.outcomes.values.none { it == SyncOutcome.READ } -> "暂无可同步的新数据"
+                    else -> "手环数据已同步"
+                }
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    internal fun refreshSleepForToday(date: LocalDate) {
+        if (date == phoneCalendar.value.today && connectionState.value == ConnectionState.READY) {
+            viewModelScope.launch { syncCoordinator.syncHealth(setOf(SyncDataset.SLEEP)) }
         }
     }
 
     fun selectHistoryDate(date: LocalDate) {
-        val selected = minOf(date, LocalDate.now())
+        val selected = minOf(date, phoneCalendar.value.today)
         if (_selectedHistoryDate.value == selected) return
         _selectedWorkoutId.value = null
         _selectedHistoryDate.value = selected
@@ -140,8 +182,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncTime() {
         viewModelScope.launch {
-            val ok = repository.syncTimeNow()
-            _actionMessage.value = if (ok) "时间与时区已校准" else "校时失败，请检查蓝牙连接"
+            val ok = syncCoordinator.calibrateTime()
+            _actionMessage.value = if (ok) "手环时间、时区和时制已同步" else "手环未确认时间或时制"
         }
     }
 
@@ -278,10 +320,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setTimeDisplayFormat(dateFormat: Int, use24Hour: Boolean) {
+    fun setTimeDisplayFormat(dateFormat: Int) {
         viewModelScope.launch {
-            val timeFormat = if (use24Hour) 2 else 1
-            val ok = repository.setTimeDisplayFormat(dateFormat, timeFormat)
+            val ok = repository.setTimeDisplayFormat(dateFormat) { DateFormat.is24HourFormat(app) }
             _actionMessage.value = if (ok) "已更新手环日期与时间格式" else "日期与时间格式设置失败"
         }
     }

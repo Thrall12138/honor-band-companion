@@ -111,6 +111,18 @@ data class WorkoutDetailPointEntity(
     val frameIndex: Int
 )
 
+@Entity(tableName = "band_sync_cursors", primaryKeys = ["deviceKey", "dataset"])
+data class BandSyncCursorEntity(val deviceKey: String, val dataset: String, val confirmedThrough: Long)
+
+@Entity(tableName = "workout_recovery_hr", primaryKeys = ["recordId", "startEpochSec"])
+data class WorkoutRecoveryEntity(
+    val recordId: Int,
+    val startEpochSec: Long,
+    val endEpochSec: Long,
+    val oneMinute: Int,
+    val twoMinutes: Int
+)
+
 @Entity(tableName = "watchface_projects")
 data class WatchFaceProjectEntity(
     @PrimaryKey val projectId: String,

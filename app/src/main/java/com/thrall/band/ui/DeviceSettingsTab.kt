@@ -254,32 +254,18 @@ private fun DeviceToolCard(title: String, content: @Composable ColumnScope.() ->
 private fun TimeSettingsCard(
     metadata: DeviceMetadataUiState,
     onSyncTime: () -> Unit,
-    onSetTimeDisplay: (Int, Boolean) -> Unit
+    onSetTimeDisplay: (Int) -> Unit
 ) {
     DeviceToolCard("时间") {
         FilledTonalButton(onClick = onSyncTime) { Text("校准时间") }
-        Column {
-            Text("时间格式", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = metadata.use24HourFormat,
-                    onClick = { onSetTimeDisplay(metadata.dateFormatCode, true) },
-                    label = { Text("24小时制") }
-                )
-                FilterChip(
-                    selected = !metadata.use24HourFormat,
-                    onClick = { onSetTimeDisplay(metadata.dateFormatCode, false) },
-                    label = { Text("12小时制") }
-                )
-            }
-        }
+        Text("12/24 小时制跟随手机", style = MaterialTheme.typography.labelLarge)
         Column {
             Text("日期格式", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(1 to "YYYY/MM/DD", 2 to "MM/DD/YYYY", 3 to "DD/MM/YYYY").forEach { (code, label) ->
                     FilterChip(
                         selected = metadata.dateFormatCode == code,
-                        onClick = { onSetTimeDisplay(code, metadata.use24HourFormat) },
+                        onClick = { onSetTimeDisplay(code) },
                         label = { Text(label) }
                     )
                 }

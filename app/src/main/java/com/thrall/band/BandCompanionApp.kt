@@ -9,6 +9,7 @@ import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
 import com.thrall.band.data.AppDatabase
 import com.thrall.band.data.BandRepository
+import com.thrall.band.data.BandSyncCoordinator
 import com.thrall.band.data.DevicePreferencesStore
 import com.thrall.band.data.AppearanceStore
 import com.thrall.band.watchface.MagicWfAssetRenderer
@@ -42,6 +43,8 @@ class BandCompanionApp : Application() {
         private set
     lateinit var repository: BandRepository
         private set
+    internal lateinit var syncCoordinator: BandSyncCoordinator
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -69,6 +72,7 @@ class BandCompanionApp : Application() {
         watchFaceRenderer = MagicWfAssetRenderer(this, watchFaceAssetStore)
         watchFaceDeployer = MagicWatchFaceDeployer(connectionManager, uploadEngine)
         repository = BandRepository(
+            database = database,
             dao = database.bandDao(),
             watchFaceDao = database.watchFaceDao(),
             connectionManager = connectionManager,
@@ -77,6 +81,7 @@ class BandCompanionApp : Application() {
             dailyToolsBridge = dailyToolsBridge,
             preferences = preferencesStore
         )
+        syncCoordinator = BandSyncCoordinator(this, connectionManager, repository).also { it.start(appScope) }
         appScope.launch {
             connectionManager.incomingPackets.collect { packet ->
                 if (!packet.isEncrypted && packet.serviceId == 0x0F && packet.commandId == 0x04) {

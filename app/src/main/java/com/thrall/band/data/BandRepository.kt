@@ -2,17 +2,19 @@ package com.thrall.band.data
 
 import android.util.Log
 import com.thrall.band.ble.BandConnectionManager
+import com.thrall.band.ble.BandSession
+import com.thrall.band.ble.BandTransport
 import com.thrall.band.ble.BandDailyToolsBridge
 import com.thrall.band.ble.BandWeatherPusher
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.WeatherDraft
+import androidx.room.withTransaction
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.AlarmProtocol
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.ble.protocol.DailyToolsProtocol
-import com.thrall.band.ble.protocol.DailyMotionParsed
 import com.thrall.band.ble.protocol.DeviceSwitchStatusParsed
 import com.thrall.band.ble.protocol.HealthProtocol
 import com.thrall.band.ble.protocol.MagicDeployResult
@@ -31,6 +33,7 @@ import com.thrall.band.ble.protocol.WorkoutProtocol
 import com.thrall.band.watchface.MagicWfProjectSpec
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -39,18 +42,16 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.Calendar
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.util.TimeZone
 import kotlin.math.roundToInt
-
-data class SyncReport(
-    val ok: Boolean,
-    val summaryMarker: String
-)
 
 internal data class AlarmEditResult(val read: AlarmListRead, val message: String, val saved: Boolean = false)
 
 class BandRepository(
+    private val database: AppDatabase,
     private val dao: BandDao,
     private val watchFaceDao: WatchFaceDao,
     private val connectionManager: BandConnectionManager,
@@ -76,15 +77,19 @@ class BandRepository(
     private val alarmWrites = Mutex()
     private val findBandCommands = Mutex()
     private val weatherOperations = Mutex()
-    private val stressFileDownloader = StressFileDownloader(connectionManager) { Log.i(TAG, it) }
+    private val clockWrites = Mutex()
 
     fun observeWatchFaceProjects(): Flow<List<WatchFaceProjectEntity>> = watchFaceDao.observeAllProjects()
     fun observeWorkoutDetailPoints(recordId: Int): Flow<List<WorkoutDetailPointEntity>> = dao.observeWorkoutDetailPoints(recordId)
     fun observeWorkoutPaces(recordId: Int): Flow<List<WorkoutPaceEntity>> = dao.observeWorkoutPaces(recordId)
+    fun observeWorkoutRecovery(workout: WorkoutSummaryEntity): Flow<WorkoutRecoveryEntity?> =
+        dao.observeWorkoutRecovery(
+            workout.recordId, workout.startEpochSec, workout.startEpochSec + workout.durationSec + 600
+        )
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    internal fun observeHealthDay(date: LocalDate): Flow<HealthDay> {
-        val window = HealthDayWindow(date)
+    internal fun observeHealthDay(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Flow<HealthDay> {
+        val window = HealthDayWindow(date, zone)
         val start = window.startSec
         val end = window.endSec
         val measurements = combine(
@@ -133,7 +138,8 @@ class BandRepository(
                 sleepSegments = dao.getAllSleepSegments(),
                 intensityStates = dao.getAllIntensityStates(),
                 workoutPaces = dao.getAllWorkoutPaces(),
-                workoutDetailPoints = dao.getAllWorkoutDetailPoints()
+                workoutDetailPoints = dao.getAllWorkoutDetailPoints(),
+                workoutRecovery = dao.getAllWorkoutRecovery()
             )
         )
     }
@@ -152,20 +158,18 @@ class BandRepository(
         writeSetting(SettingProtocol.buildFindBandRequest(ring), "FIND_BAND")
     }
 
-    suspend fun syncTimeNow(): Boolean {
-        if (!connectionManager.ensureConnected()) return false
-        val nowSec = System.currentTimeMillis() / 1000L
-        val getClockPkt = connectionManager.request(SettingProtocol.buildGetTimeClockRequest())
-        val parsedClock = getClockPkt?.let { SettingProtocol.parseGetTimeClock(it.body) }
-        val tzPair = if (parsedClock != null) {
-            parsedClock.tzByte0 to parsedClock.tzByte1
-        } else {
-            SettingProtocol.encodeTimezoneBytes(nowSec * 1000L)
-        }
-        val setPkt = connectionManager.request(SettingProtocol.buildSetTimeClockRequest(nowSec, tzPair))
-        val ok = setPkt != null && (setPkt.errorCode == SettingProtocol.STATUS_SUCCESS || setPkt.errorCode < 0)
-        Log.i(TAG, "TIME_SYNC_OK ok=$ok status=${setPkt?.errorCode ?: -1}")
-        return ok
+    internal suspend fun syncTime(session: BandSession, use24Hour: () -> Boolean): Boolean = clockWrites.withLock {
+        val transport = connectionManager.transportFor(session)
+        val now = System.currentTimeMillis()
+        val zone = TimeZone.getDefault()
+        val clock = transport.request(SettingProtocol.buildSetTimeClockRequest(
+            now / 1000L, SettingProtocol.encodeTimezoneBytes(now, zone)
+        ), timeoutMs = 4_000L)
+        val timeFormat = if (use24Hour()) 2 else 1
+        val format = writeTimeDisplay(transport, metadataState.value.dateFormatCode, timeFormat)
+        val ok = clock?.isReadableReply() == true && format
+        Log.i(TAG, "TIME_SYNC_OK ok=$ok status=${clock?.errorCode ?: -1} display=$format timeFormat=$timeFormat")
+        ok
     }
 
     suspend fun refreshWatchFaceParams() {
@@ -391,9 +395,17 @@ class BandRepository(
         ok
     }
 
-    suspend fun setTimeDisplayFormat(dateFormat: Int = 1, timeFormat: Int = 2): Boolean {
+    suspend fun setTimeDisplayFormat(dateFormat: Int, use24Hour: () -> Boolean): Boolean {
         if (!connectionManager.ensureConnected()) return false
-        val ok = writeSetting(SettingProtocol.buildSetTimeDisplayRequest(dateFormat, timeFormat), "TIME_DISPLAY_FORMAT")
+        val session = connectionManager.session.value ?: return false
+        return clockWrites.withLock {
+            writeTimeDisplay(connectionManager.transportFor(session), dateFormat, if (use24Hour()) 2 else 1)
+        }
+    }
+
+    private suspend fun writeTimeDisplay(transport: BandTransport, dateFormat: Int, timeFormat: Int): Boolean {
+        val reply = transport.request(SettingProtocol.buildSetTimeDisplayRequest(dateFormat, timeFormat), timeoutMs = 4_000L)
+        val ok = reply?.isReadableReply() == true
         if (ok) preferences.update { it.copy(dateFormatCode = dateFormat, use24HourFormat = (timeFormat == 2)) }
         return ok
     }
@@ -516,27 +528,16 @@ class BandRepository(
     private fun MbbPacket.isReadableReply(): Boolean =
         !isEncrypted && (errorCode < 0 || errorCode == SettingProtocol.STATUS_SUCCESS)
 
-    suspend fun syncAll(): SyncReport {
-        dao.deleteInvalidHrvSamples()
-        if (!connectionManager.ensureConnected()) {
-            return SyncReport(false, "BLE_NOT_READY")
-        }
-
-        // 1. Battery (01 08)
-        connectionManager.request(SettingProtocol.buildBatteryRequest())?.let { pkt ->
-            val battery = SettingProtocol.parseBatteryReply(pkt.body)
-            if (battery != null) {
-                preferences.update {
-                    it.copy(batteryPercent = battery.percent, chargeState = battery.chargeState)
-                }
-                Log.i(TAG, "BATTERY_READ_OK")
+    internal suspend fun prepareSync(session: BandSession) {
+        val transport = connectionManager.transportFor(session)
+        val threshold = transport.request(HealthProtocol.buildDataReportThresholdRequest(), timeoutMs = 4_000L)
+        Log.i(TAG, "SYNC_REPORT_THRESHOLD status=${threshold?.errorCode}")
+        transport.request(SettingProtocol.buildBatteryRequest())?.takeIf { it.isReadableReply() }
+            ?.let { SettingProtocol.parseBatteryReply(it.body) }?.let { battery ->
+                preferences.update { it.copy(batteryPercent = battery.percent, chargeState = battery.chargeState) }
             }
-        }
-
-        // 2. Safe device info (01 07)
-        connectionManager.request(SettingProtocol.buildSafeDeviceInfoRequest())?.let { pkt ->
-            val info = SettingProtocol.parseSafeDeviceInfo(pkt.body)
-            if (info != null) {
+        transport.request(SettingProtocol.buildSafeDeviceInfoRequest())?.takeIf { it.isReadableReply() }
+            ?.let { SettingProtocol.parseSafeDeviceInfo(it.body) }?.let { info ->
                 preferences.update {
                     it.copy(
                         model = info.model.ifEmpty { info.btModel.ifEmpty { it.model } },
@@ -544,252 +545,291 @@ class BandRepository(
                         protocolVersion = info.protocolVersion.ifEmpty { it.protocolVersion }
                     )
                 }
-                Log.i(TAG, "DEVICE_INFO_OK")
             }
-        }
+    }
 
-        // 3. Time sync check & write (01 06 -> 01 05)
-        syncTimeNow()
-
-        // 4. WatchFace params & installed list (27 01 / 27 02)
-        refreshWatchFaceParams()
-        listInstalledWatchFaces()
-
-        // 5. Daily motion summary (07 03)
-        var restingHr: Int? = null
-        var cachedDaily: DailyMotionParsed? = null
-        val (windowStart, windowEnd) = todayAndYesterdayWindowSec()
-        val todayStartSec = startOfTodayEpochSec()
-
-        connectionManager.request(HealthProtocol.buildDailySummaryRequest())?.let { pkt ->
-            if (!pkt.isEncrypted) {
-                val daily = HealthProtocol.parseDailySummary(pkt.body)
-                if (daily != null) {
-                    cachedDaily = daily
-                    dao.upsertDailySummary(
-                        DailySummaryEntity(
-                            dayEpochSec = todayStartSec,
-                            totalSteps = daily.steps,
-                            totalCalories = daily.totalCalories,
-                            totalDistanceMeters = daily.distanceMeters,
-                            activeMinutes = daily.activeMinutes,
-                            climbHeightMeters = daily.climbMeters,
-                            restingHr = restingHr,
-                            updatedAtEpochSec = System.currentTimeMillis() / 1000L
-                        )
-                    )
-                    Log.i(TAG, "DAILY_SUMMARY_OK fields=${daily.fieldCount}")
-                }
+    internal suspend fun syncDatasets(session: BandSession, datasets: Set<SyncDataset>): SyncReport {
+        val transport = connectionManager.transportFor(session)
+        val now = Instant.now()
+        val zone = ZoneId.systemDefault()
+        val today = now.atZone(zone).toLocalDate().atStartOfDay(zone).toEpochSecond()
+        val results = mutableMapOf<SyncDataset, SyncOutcome>()
+        for (dataset in SyncDataset.entries.filter { it in datasets }) {
+            if (!transport.ensureConnected()) return SyncReport(false, results)
+            val outcome = try {
+                if (dataset == SyncDataset.DAILY) syncDaily(transport, today, now.epochSecond)
+                else syncIncremental(session, transport, dataset, now.epochSecond, zone)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w(TAG, "SYNC_DATASET_ERROR dataset=$dataset", failure)
+                SyncOutcome.FAILED
             }
+            results[dataset] = outcome
+            Log.i(TAG, "SYNC_DATASET dataset=$dataset outcome=$outcome")
         }
+        val connected = transport.ensureConnected()
+        val health = results.filterKeys { it in healthDatasets }.values
+        if (connected && health.any { it == SyncOutcome.READ || it == SyncOutcome.EMPTY } &&
+            SyncOutcome.FAILED !in health) {
+            preferences.update { it.copy(lastSyncEpochSec = System.currentTimeMillis() / 1000L) }
+        }
+        return SyncReport(connected, results)
+    }
 
-        // 6. Motion minute history (07 0A / 07 0B)
-        var motionFramesFetched = 0
-        connectionManager.request(HealthProtocol.buildMotionCountRequest(windowStart, windowEnd))?.let { countPkt ->
-            val totalFrames = HealthProtocol.parseMotionCount(countPkt.body)
-            if (totalFrames >= 0) {
-                val batch = ArrayList<MinuteSampleEntity>()
-                for (idx in 0 until totalFrames) {
-                    val framePkt = connectionManager.request(HealthProtocol.buildMotionFrameRequest(idx)) ?: break
-                    val parsed = HealthProtocol.parseMotionFrame(framePkt.body) ?: continue
-                    motionFramesFetched++
-                    for (s in parsed.samples) {
-                        if (s.metricCode == "RESTING_HEART_RATE_V2" || s.metricCode == "RESTING_HEART_RATE") {
-                            restingHr = s.value
-                        }
-                        batch.add(
-                            MinuteSampleEntity(
-                                epochMinuteSec = s.epochMinuteSec,
-                                metricCode = s.metricCode,
-                                valueInt = s.value,
-                                frameIndex = s.frameIndex
-                            )
-                        )
-                    }
-                }
-                if (batch.isNotEmpty()) {
-                    dao.upsertMinuteSamples(batch)
-                }
-                Log.i(TAG, "MOTION_SYNC_OK frames=$motionFramesFetched/$totalFrames samples=${batch.size}")
+    private suspend fun syncIncremental(
+        session: BandSession, transport: BandTransport, dataset: SyncDataset, now: Long, zone: ZoneId
+    ): SyncOutcome {
+        var cursor = dao.syncCursor(session.deviceKey, dataset.name)?.takeIf { it <= now }
+        var anyRecords = false
+        var incomplete = false
+        for (window in incrementalWindows(dataset, cursor, now, zone)) {
+            val result = when (dataset) {
+                SyncDataset.MOTION -> syncMotion(transport, window, zone)
+                SyncDataset.INTENSITY -> syncIntensity(transport, window)
+                SyncDataset.SLEEP -> syncSleep(transport, window)
+                SyncDataset.HRV -> syncHrv(transport, window)
+                SyncDataset.STRESS -> syncStressHistory(transport, window)
+                SyncDataset.WORKOUT -> syncWorkouts(transport, window)
+                SyncDataset.RECOVERY -> syncRecovery(transport, window)
+                SyncDataset.DAILY -> error("Daily totals have no history cursor")
             }
+            if (result == SyncOutcome.UNSUPPORTED) return result
+            if (!transport.ensureConnected()) return SyncOutcome.FAILED
+            if (result == SyncOutcome.FAILED) {
+                if (dataset != SyncDataset.STRESS) return result
+                // Older pressure files can be unavailable. Still read newer windows and retain the gap.
+                incomplete = true
+                continue
+            }
+            // Rows are written before the cursor. Retrying a window after interruption is idempotent.
+            if (!incomplete && (cursor == null || window.last > cursor)) {
+                dao.putSyncCursor(BandSyncCursorEntity(session.deviceKey, dataset.name, window.last))
+                cursor = window.last
+            }
+            anyRecords = anyRecords || result == SyncOutcome.READ
         }
+        return when {
+            incomplete -> SyncOutcome.FAILED
+            anyRecords -> SyncOutcome.READ
+            else -> SyncOutcome.EMPTY
+        }
+    }
 
-        // Update daily summary resting HR if discovered in minute samples
-        val dailyForHr = cachedDaily
-        if (restingHr != null && dailyForHr != null) {
-            dao.upsertDailySummary(
-                DailySummaryEntity(
-                    dayEpochSec = todayStartSec,
-                    totalSteps = dailyForHr.steps,
-                    totalCalories = dailyForHr.totalCalories,
-                    totalDistanceMeters = dailyForHr.distanceMeters,
-                    activeMinutes = dailyForHr.activeMinutes,
-                    climbHeightMeters = dailyForHr.climbMeters,
-                    restingHr = restingHr,
-                    updatedAtEpochSec = System.currentTimeMillis() / 1000L
-                )
+    private suspend fun syncDaily(transport: BandTransport, day: Long, now: Long): SyncOutcome {
+        val reply = transport.request(HealthProtocol.buildDailySummaryRequest())
+        if (reply.isUnsupported()) return SyncOutcome.UNSUPPORTED
+        val row = reply?.takeIf { it.isReadableReply() }?.let { HealthProtocol.parseDailySummary(it.body) }
+            ?: return SyncOutcome.FAILED
+        return database.withTransaction {
+            val previous = dao.getDailySummary(day)
+            val updated = DailySummaryEntity(
+                day, row.steps, row.totalCalories, row.distanceMeters, row.activeMinutes,
+                row.climbMeters, previous?.restingHr, now
             )
-        }
-
-        // 7. TruSleep scientific sleep (07 2B / 07 2C)
-        var sleepFramesFetched = 0
-        connectionManager.request(HealthProtocol.buildSciSleepCountRequest(windowStart, windowEnd))?.let { countPkt ->
-            val totalSci = HealthProtocol.parseSciSleepCount(countPkt.body)
-            if (totalSci >= 0) {
-                for (idx in 0 until totalSci) {
-                    val framePkt = connectionManager.request(HealthProtocol.buildSciSleepFrameRequest(idx)) ?: break
-                    val parsed = HealthProtocol.parseSciSleepFrame(framePkt.body) ?: continue
-                    sleepFramesFetched++
-                    persistSciSleepFrame(parsed)
-                }
-                Log.i(TAG, "SLEEP_SYNC_OK frames=$sleepFramesFetched/$totalSci")
+            if (previous?.copy(updatedAtEpochSec = now) == updated) SyncOutcome.EMPTY
+            else {
+                dao.upsertDailySummary(updated)
+                SyncOutcome.READ
             }
         }
-
-        // 8. HRV history (23 20 / 23 21)
-        connectionManager.request(HealthProtocol.buildHrvCountRequest(windowStart, windowEnd))
-            ?.takeIf { it.isReadableReply() }?.let { countPkt ->
-                val hrvCount = HealthProtocol.parseHrvCount(countPkt.body)
-                var hrvFramesFetched = 0
-                val hrvBatch = ArrayList<HrvSampleEntity>()
-                for (idx in 0 until hrvCount) {
-                    val pkt = connectionManager.request(HealthProtocol.buildHrvFrameRequest(idx)) ?: break
-                    if (!pkt.isReadableReply()) continue
-                    val frame = HealthProtocol.parseHrvFrame(pkt.body) ?: continue
-                    hrvFramesFetched++
-                    for (sample in frame.entries) {
-                        if (!(sample.sdnn in 0.5f..500f && sample.rmssd in 0.5f..500f)) continue
-                        hrvBatch.add(
-                            HrvSampleEntity(
-                                startEpochSec = sample.startEpochSec,
-                                endEpochSec = sample.endEpochSec,
-                                algVersion = sample.algVersion,
-                                sdnn = sample.sdnn,
-                                rmssd = sample.rmssd,
-                                frameIndex = frame.index
-                            )
-                        )
-                    }
-                }
-                if (hrvBatch.isNotEmpty()) dao.upsertHrvSamples(hrvBatch)
-                Log.i(TAG, "HRV_SYNC_OK frames=$hrvFramesFetched/$hrvCount samples=${hrvBatch.size}")
-            }
-
-        // 8b. Intensity state history (07 1F / 07 20)
-        connectionManager.request(HealthProtocol.buildStateFrameIndexRequest(windowStart, windowEnd))
-            ?.takeIf { it.isReadableReply() }?.let { countPkt ->
-                val count = HealthProtocol.parseStateFrameCount(countPkt.body)
-                if (count >= 0) {
-                    var fetched = 0
-                    val batch = ArrayList<IntensityStateEntity>()
-                    for (idx in 0 until count.coerceAtMost(32)) {
-                        val pkt = connectionManager.request(HealthProtocol.buildStateFrameRequest(idx)) ?: break
-                        val readablePkt = pkt.takeIf { it.isReadableReply() } ?: continue
-                        fetched++
-                        batch += HealthProtocol.parseStateFrame(readablePkt.body).map { state ->
-                            IntensityStateEntity(state.startEpochSec, state.endEpochSec, state.motionType)
-                        }
-                    }
-                    if (batch.isNotEmpty()) dao.upsertIntensityStates(batch)
-                    Log.i(TAG, "INTENSITY_SYNC_OK frames=$fetched/$count states=${batch.size}")
-                }
-            }
-
-        // 9. Recent 30d workouts and recovery heart rate (17 07 / 08 / 0A / 0C / 18)
-        val nowSec = System.currentTimeMillis() / 1000L
-        val thirtyDaysStart = nowSec - 30L * 86400L
-        connectionManager.request(WorkoutProtocol.buildWorkoutListRequest(thirtyDaysStart, nowSec))?.let { listPkt ->
-            val list = WorkoutProtocol.parseWorkoutList(listPkt.body)
-            val workouts = ArrayList<WorkoutSummaryEntity>()
-            for (item in list.takeLast(5)) {
-                var summaryPkt = connectionManager.request(WorkoutProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = false))
-                if (summaryPkt != null && summaryPkt.errorCode == 123001L) {
-                    summaryPkt = connectionManager.request(WorkoutProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = true))
-                }
-                val parsed = summaryPkt?.let { WorkoutProtocol.parseWorkoutSummary(item.recordId, it.body) }
-                    ?: continue
-                val computedAvgHr = if (item.index > 0 || item.paceIndex > 0) {
-                    fetchAndPersistWorkoutDetails(parsed.recordId, item.index, item.paceIndex)
-                } else {
-                    null
-                }
-                workouts.add(
-                    WorkoutSummaryEntity(
-                        recordId = parsed.recordId,
-                        sportType = parsed.sportType,
-                        startEpochSec = parsed.startEpochSec,
-                        durationSec = parsed.durationSec,
-                        distanceMeters = parsed.distanceMeters,
-                        calories = parsed.calories,
-                        avgHr = parsed.avgHr.takeIf { it > 0 } ?: computedAvgHr ?: 0,
-                        paceIndex = item.paceIndex
-                    )
-                )
-            }
-            if (workouts.isNotEmpty()) {
-                dao.upsertWorkouts(workouts)
-            }
-            Log.i(TAG, "WORKOUT_LIST_OK items=${list.size} summaries=${workouts.size}")
-        }
-        connectionManager.request(WorkoutProtocol.buildRecoveryHeartRateRequest(thirtyDaysStart, nowSec))
-            ?.takeIf { it.isReadableReply() }?.let { pkt ->
-                val list = WorkoutProtocol.parseRecoveryHeartRate(pkt.body)
-                Log.i(TAG, "RECOVERY_HR_OK count=${list.size}")
-            }
-
-        syncStressHistory(windowStart, windowEnd)
-        preferences.update { it.copy(lastSyncEpochSec = System.currentTimeMillis() / 1000L) }
-        Log.i(TAG, "ROOM_PERSIST_OK")
-        Log.i(TAG, "SYNC_COMPLETE")
-        return SyncReport(true, "SYNC_COMPLETE")
     }
 
-    private suspend fun syncStressHistory(startSec: Long, endSec: Long) {
-        val readings = mutableMapOf<Long, Pair<StressReading, Int>>()
-        fun collect(reading: StressReading, index: Int) {
-            if (reading.epochSec !in startSec..endSec) return
-            val minute = reading.epochSec / 60 * 60
-            val previous = readings[minute]?.first
-            if (previous == null || reading.epochSec >= previous.epochSec) readings[minute] = reading to index
+    private suspend fun syncMotion(transport: BandTransport, window: LongRange, zone: ZoneId): SyncOutcome =
+        syncIndexed(
+            transport, HealthProtocol.buildMotionCountRequest(window.first, window.last),
+            HealthProtocol::parseMotionCount, HealthProtocol::buildMotionFrameRequest
+        ) { index, packet ->
+            val frame = HealthProtocol.parseMotionFrame(packet.body)?.takeIf { it.index == index }
+                ?: return@syncIndexed null
+            val samples = frame.samples.filter { it.epochMinuteSec in window }
+            database.withTransaction {
+                dao.upsertMinuteSamples(samples.map {
+                    MinuteSampleEntity(it.epochMinuteSec, it.metricCode, it.value, it.frameIndex)
+                })
+                val resting = samples.filter {
+                    it.metricCode == "RESTING_HEART_RATE" || it.metricCode == "RESTING_HEART_RATE_V2"
+                }.groupBy { Instant.ofEpochSecond(it.epochMinuteSec).atZone(zone).toLocalDate() }
+                resting.forEach { (date, points) ->
+                    val point = points.maxBy { it.epochMinuteSec }
+                    dao.setDailyRestingHr(date.atStartOfDay(zone).toEpochSecond(), point.value)
+                }
+            }
+            samples.size
         }
-        val reply = connectionManager.request(StressProtocol.buildIndexRequest(startSec, endSec))
-        val indices = reply?.takeIf { it.isReadableReply() }?.let { StressProtocol.parseIndices(it.body) }.orEmpty()
-        for (index in indices.take(128)) {
-            val packet = connectionManager.request(StressProtocol.buildFrameRequest(index)) ?: break
-            if (!packet.isReadableReply()) continue
-            val frame = StressProtocol.parseFrame(packet.body)?.takeIf { it.index == index } ?: continue
-            frame.readings.forEach { collect(it, index) }
-        }
-        if (readings.isEmpty()) {
-            val fileReadings = stressFileDownloader.read(startSec, endSec)
-            fileReadings?.forEach { collect(it, 0) }
-            Log.i(TAG, "STRESS_HISTORY_FILE fallbackStatus=${reply?.errorCode} records=${fileReadings?.size}")
-        }
-        if (readings.isNotEmpty()) {
-            dao.upsertMinuteSamples(readings.map { (minute, reading) ->
-                MinuteSampleEntity(minute, STRESS_METRIC_CODE, reading.first.score, reading.second)
+
+    private suspend fun syncIntensity(transport: BandTransport, window: LongRange): SyncOutcome =
+        syncIndexed(
+            transport, HealthProtocol.buildStateFrameIndexRequest(window.first, window.last),
+            HealthProtocol::parseStateFrameCount, HealthProtocol::buildStateFrameRequest
+        ) { index, packet ->
+            val states = HealthProtocol.parseStateFrameResult(packet.body, index) ?: return@syncIndexed null
+            val matching = states.filter { it.endEpochSec >= window.first && it.startEpochSec <= window.last }
+            dao.upsertIntensityStates(matching.map {
+                IntensityStateEntity(it.startEpochSec, it.endEpochSec, it.motionType)
             })
+            matching.size
         }
-        Log.i(TAG, "STRESS_SYNC_OK samples=${readings.size}")
+
+    private suspend fun syncSleep(transport: BandTransport, window: LongRange): SyncOutcome =
+        syncIndexed(
+            transport, HealthProtocol.buildSciSleepCountRequest(window.first, window.last),
+            HealthProtocol::parseSciSleepCount, HealthProtocol::buildSciSleepFrameRequest
+        ) { index, packet ->
+            val frame = HealthProtocol.parseSciSleepFrame(packet.body)?.takeIf { it.index == index }
+                ?: return@syncIndexed null
+            if (frame.endTimeSec >= window.first && frame.startTimeSec <= window.last) {
+                persistSciSleepFrame(frame)
+                1
+            } else 0
+        }
+
+    private suspend fun syncHrv(transport: BandTransport, window: LongRange): SyncOutcome =
+        syncIndexed(
+            transport, HealthProtocol.buildHrvCountRequest(window.first, window.last),
+            HealthProtocol::parseHrvCount, HealthProtocol::buildHrvFrameRequest
+        ) { index, packet ->
+            val frame = HealthProtocol.parseHrvFrame(packet.body)?.takeIf { it.index == index }
+                ?: return@syncIndexed null
+            val rows = frame.entries.filter {
+                it.endEpochSec in window && it.sdnn in 0.5f..500f && it.rmssd in 0.5f..500f
+            }.map {
+                HrvSampleEntity(it.startEpochSec, it.endEpochSec, it.algVersion, it.sdnn, it.rmssd, frame.index)
+            }
+            dao.upsertHrvSamples(rows)
+            rows.size
+        }
+
+    private suspend fun syncIndexed(
+        transport: BandTransport,
+        countRequest: ByteArray,
+        parseCount: (ByteArray) -> Int,
+        pageRequest: (Int) -> ByteArray,
+        persistPage: suspend (Int, MbbPacket) -> Int?
+    ): SyncOutcome {
+        val reply = transport.request(countRequest)
+        if (reply.isUnsupported()) return SyncOutcome.UNSUPPORTED
+        val count = reply?.takeIf { it.isReadableReply() }?.let { parseCount(it.body) }
+            ?.takeIf { it in 0..0xffff } ?: return SyncOutcome.FAILED
+        var records = 0
+        for (index in 0 until count) {
+            val page = transport.request(pageRequest(index))?.takeIf { it.isReadableReply() }
+                ?: return SyncOutcome.FAILED
+            records += persistPage(index, page) ?: return SyncOutcome.FAILED
+        }
+        return if (records > 0) SyncOutcome.READ else SyncOutcome.EMPTY
     }
+
+    private suspend fun syncStressHistory(transport: BandTransport, window: LongRange): SyncOutcome {
+        suspend fun persist(readings: List<StressReading>, index: Int): Int {
+            val rows = readings.filter { it.epochSec in window }
+                .groupBy { it.epochSec / 60 * 60 }.map { (minute, values) ->
+                    MinuteSampleEntity(minute, STRESS_METRIC_CODE, values.maxBy { it.epochSec }.score, index)
+                }
+            dao.upsertMinuteSamples(rows)
+            return rows.size
+        }
+        val reply = transport.request(StressProtocol.buildIndexRequest(window.first, window.last))
+        val indices = reply?.takeIf { it.isReadableReply() }?.let { StressProtocol.parseIndices(it.body) }
+        var count = 0
+        if (indices != null) {
+            for (index in indices) {
+                val packet = transport.request(StressProtocol.buildFrameRequest(index))
+                val frame = packet?.takeIf { it.isReadableReply() }
+                    ?.let { StressProtocol.parseFrame(it.body) }?.takeIf { it.index == index }
+                    ?: return SyncOutcome.FAILED
+                count += persist(frame.readings, index)
+            }
+            if (count > 0) return SyncOutcome.READ
+        }
+        val fallback = StressFileDownloader(transport) { Log.i(TAG, it) }.read(window.first, window.last)
+        Log.i(TAG, "STRESS_HISTORY_FILE fallbackStatus=${reply?.errorCode} records=${fallback?.size}")
+        return when {
+            fallback != null -> if (persist(fallback, 0) > 0) SyncOutcome.READ else SyncOutcome.EMPTY
+            indices?.isEmpty() == true -> SyncOutcome.EMPTY
+            else -> SyncOutcome.FAILED
+        }
+    }
+
+    private suspend fun syncWorkouts(transport: BandTransport, window: LongRange): SyncOutcome {
+        val list = transport.request(WorkoutProtocol.buildWorkoutListRequest(window.first, window.last))
+        if (list.isUnsupported()) return SyncOutcome.UNSUPPORTED
+        val entries = list?.takeIf { it.isReadableReply() }
+            ?.let { WorkoutProtocol.parseWorkoutListResult(it.body) }
+        if (entries == null) {
+            Log.w(TAG, "WORKOUT_LIST_UNREADABLE status=${list?.errorCode} bytes=${list?.body?.size}")
+            return SyncOutcome.FAILED
+        }
+        var complete = true
+        for (item in entries) {
+            var reply = transport.request(WorkoutProtocol.buildWorkoutSummaryRequest(item.recordId))
+            if (reply?.errorCode == 123001L) {
+                reply = transport.request(WorkoutProtocol.buildWorkoutSummaryRequest(item.recordId, useContainer81 = true))
+            }
+            val summary = reply?.takeIf { it.isReadableReply() }
+                ?.let { WorkoutProtocol.parseWorkoutSummary(item.recordId, it.body) }
+                ?.takeIf { it.recordId == item.recordId && it.status != 2 }
+            if (summary == null) {
+                Log.w(TAG, "WORKOUT_SUMMARY_UNREADABLE status=${reply?.errorCode}")
+                complete = false
+                continue
+            }
+            val details = fetchAndPersistWorkoutDetails(transport, summary.recordId, item.index, item.paceIndex)
+            complete = complete && details.complete
+            dao.upsertWorkouts(listOf(WorkoutSummaryEntity(
+                summary.recordId, summary.sportType, summary.startEpochSec, summary.durationSec,
+                summary.distanceMeters, summary.calories, summary.avgHr.takeIf { it > 0 } ?: details.averageHr ?: 0,
+                item.paceIndex
+            )))
+        }
+        if (!complete) return SyncOutcome.FAILED
+        return if (entries.isEmpty()) SyncOutcome.EMPTY else SyncOutcome.READ
+    }
+
+    private suspend fun syncRecovery(transport: BandTransport, window: LongRange): SyncOutcome {
+        val reply = transport.request(WorkoutProtocol.buildRecoveryHeartRateRequest(window.first, window.last))
+        if (reply.isUnsupported()) return SyncOutcome.UNSUPPORTED
+        val entries = reply?.takeIf { it.isReadableReply() }
+            ?.let { WorkoutProtocol.parseRecoveryHeartRateResult(it.body) } ?: return SyncOutcome.FAILED
+        val rows = entries.map {
+            WorkoutRecoveryEntity(it.id, it.startEpochSec, it.endEpochSec, it.oneMinRate, it.twoMinRate)
+        }
+        dao.upsertWorkoutRecovery(rows)
+        return if (rows.isEmpty()) SyncOutcome.EMPTY else SyncOutcome.READ
+    }
+
+    private fun MbbPacket?.isUnsupported(): Boolean =
+        this != null && !isEncrypted && errorCode == SettingProtocol.STATUS_UNSUPPORTED
 
     suspend fun syncWorkoutDetail(recordId: Int, detailFrames: Int = 8, paceFrames: Int = 4): Boolean {
         if (!connectionManager.ensureConnected()) return false
-        fetchAndPersistWorkoutDetails(recordId, detailFrames, paceFrames)
-        return true
+        val session = connectionManager.session.value ?: return false
+        return fetchAndPersistWorkoutDetails(
+            connectionManager.transportFor(session), recordId, detailFrames, paceFrames, exact = false
+        ).complete
     }
 
+    private data class WorkoutDetailResult(val complete: Boolean, val averageHr: Int?)
+
     private suspend fun fetchAndPersistWorkoutDetails(
+        transport: BandTransport,
         recordId: Int,
-        maxDetailFrames: Int,
-        maxPaceFrames: Int
-    ): Int? = workoutDetailSync.withLock {
+        detailFrames: Int,
+        paceFrames: Int,
+        exact: Boolean = true
+    ): WorkoutDetailResult = workoutDetailSync.withLock {
         val allPoints = ArrayList<WorkoutDetailPointEntity>()
-        for (idx in 0 until maxDetailFrames.coerceIn(0, 64)) {
-            val pkt = connectionManager.request(WorkoutProtocol.buildWorkoutDetailRequest(recordId, idx))
-                ?.takeIf { it.isReadableReply() } ?: break
-            val frame = WorkoutProtocol.parseWorkoutDetail(pkt.body) ?: break
-            if (frame.points.isEmpty()) break
+        var complete = true
+        for (idx in 0 until detailFrames) {
+            val pkt = transport.request(WorkoutProtocol.buildWorkoutDetailRequest(recordId, idx))
+            val frame = pkt?.takeIf { it.isReadableReply() }?.let { WorkoutProtocol.parseWorkoutDetail(it.body) }
+                ?.takeIf { it.recordId == recordId && it.index == idx }
+            if (frame == null) {
+                complete = !exact && allPoints.isNotEmpty() && pkt != null
+                if (!complete) Log.w(TAG, "WORKOUT_DETAIL_PAGE_UNREADABLE index=$idx status=${pkt?.errorCode}")
+                break
+            }
+            if (!exact && frame.points.isEmpty()) break
 
             val pointEntities = frame.points.map { point ->
                 val posture = point.runningPostureRaw?.let(WorkoutProtocol::parseRunningPosture)
@@ -814,10 +854,19 @@ class BandRepository(
         }
 
         val allPaces = ArrayList<WorkoutPaceEntity>()
-        for (idx in 0 until maxPaceFrames.coerceIn(0, 32)) {
-            val pkt = connectionManager.request(WorkoutProtocol.buildWorkoutPaceRequest(recordId, idx))
-                ?.takeIf { it.isReadableReply() } ?: break
-            val paceEntities = WorkoutProtocol.parseWorkoutPace(recordId, pkt.body).map { entry ->
+        for (idx in 0 until paceFrames) {
+            val pkt = transport.request(WorkoutProtocol.buildWorkoutPaceRequest(recordId, idx))
+            val pace = pkt?.takeIf { it.isReadableReply() }
+                ?.let { WorkoutProtocol.parseWorkoutPaceResult(recordId, it.body, idx) }
+            if (pace == null) {
+                if (exact || pkt == null) {
+                    complete = false
+                    Log.w(TAG, "WORKOUT_PACE_PAGE_UNREADABLE index=$idx status=${pkt?.errorCode}")
+                }
+                break
+            }
+            if (!exact && pace.isEmpty()) break
+            val paceEntities = pace.map { entry ->
                 WorkoutPaceEntity(
                     recordId, entry.pointIndex, entry.distance, entry.unit,
                     entry.pace.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -831,10 +880,15 @@ class BandRepository(
             Log.i(TAG, "WORKOUT_DETAIL_OK recordId=$recordId points=${allPoints.size} paces=${allPaces.size}")
         }
         val heartRates = allPoints.mapNotNull { point -> point.heartRate?.takeIf { it in 30..240 } }
-        heartRates.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+        WorkoutDetailResult(complete && transport.ensureConnected(),
+            heartRates.takeIf { it.isNotEmpty() }?.average()?.roundToInt())
     }
 
     private suspend fun persistSciSleepFrame(frame: SciSleepFrameParsed) = sleepFrameWrites.withLock {
+        database.withTransaction { upsertSciSleepFrame(frame) }
+    }
+
+    private suspend fun upsertSciSleepFrame(frame: SciSleepFrameParsed) {
         val existing = dao.getSleepSessionByDay(frame.dayTimeSec)
         var deepSec = 0
         var lightSec = 0
@@ -880,23 +934,4 @@ class BandRepository(
         dao.upsertSleepSegments(segEntities)
     }
 
-    private fun startOfTodayEpochSec(): Long {
-        val cal = Calendar.getInstance()
-        cal.set(Calendar.HOUR_OF_DAY, 0)
-        cal.set(Calendar.MINUTE, 0)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        return cal.timeInMillis / 1000L
-    }
-
-    private fun todayAndYesterdayWindowSec(): Pair<Long, Long> {
-        val cal = Calendar.getInstance()
-        val now = cal.timeInMillis / 1000L
-        cal.add(Calendar.DATE, -1)
-        cal.set(Calendar.HOUR_OF_DAY, 0)
-        cal.set(Calendar.MINUTE, 0)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        return cal.timeInMillis / 1000L to now
-    }
 }

@@ -33,6 +33,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -55,7 +56,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.thrall.band.data.HealthDay
-import java.time.LocalDate
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,6 +71,8 @@ fun MainScreen(viewModel: MainViewModel) {
     val selectedWorkoutId by viewModel.selectedWorkoutId.collectAsState()
     val selectedWorkoutPoints by viewModel.selectedWorkoutPoints.collectAsState()
     val selectedWorkoutPaces by viewModel.selectedWorkoutPaces.collectAsState()
+    val selectedWorkoutRecovery by viewModel.selectedWorkoutRecovery.collectAsState()
+    val calendar by viewModel.phoneCalendar.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val actionMessage by viewModel.actionMessage.collectAsState()
     val installedWatchFaces by viewModel.installedWatchFaces.collectAsState()
@@ -88,7 +90,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val devicePage = savedDevicePage?.takeUnless { it == DevicePage.MORE }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
     val homeScroll = rememberScrollState()
-    val today = LocalDate.now()
+    val today = calendar.today
     val inDrawerDestination = selectedTab == 1 || selectedTab == 3
     val hasParent = detail != null || devicePage != null || inDrawerDestination
     fun navigateUp() {
@@ -235,10 +237,16 @@ fun MainScreen(viewModel: MainViewModel) {
                             HealthDayControls(selectedDate, today, viewModel::shiftHistoryDay)
                             val metric = detail
                             if (metric == null) {
-                                HomeTab(currentDay, metadata, homeScroll) { savedDetail = it }
+                                PullToRefreshBox(isRefreshing = isSyncing, onRefresh = viewModel::syncNow) {
+                                    HomeTab(currentDay, metadata, homeScroll) { savedDetail = it }
+                                }
                             } else {
+                                LaunchedEffect(metric, selectedDate, connectionState) {
+                                    if (metric == HealthMetric.SLEEP) viewModel.refreshSleepForToday(selectedDate)
+                                }
                                 HealthDetailScreen(
                                     metric, currentDay, metadata, selectedWorkoutId, selectedWorkoutPoints, selectedWorkoutPaces,
+                                    selectedWorkoutRecovery, calendar.zone,
                                     viewModel::selectWorkout, viewModel::refreshSelectedWorkoutDetail
                                 )
                             }

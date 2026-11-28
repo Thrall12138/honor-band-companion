@@ -412,7 +412,23 @@ object HealthProtocol {
             putU32BE(0x02, endSec)
         }
 
-    fun parseHrvCount(body: ByteArray): Int = readCount(body, 0x03).coerceAtLeast(0)
+    fun parseHrvCount(body: ByteArray): Int = readCount(body, 0x03)
+
+    fun buildDataReportThresholdRequest(): ByteArray = TlvCodec.buildMessage(SVC_FITNESS, 0x0E) {
+        putContainer(0x81) {
+            putBytes(0x02, byteArrayOf(0x01, 0x03, 0x00, 0x64, 0x04))
+            putBytes(0x02, byteArrayOf(0x04, 0x03, 0x0E, 0x10, 0x04))
+        }
+    }
+
+    fun parseDataAvailability(body: ByteArray): Long? {
+        val cursor = TlvCursor(body)
+        var bits: Long? = null
+        while (cursor.next()) {
+            if (cursor.tag == 0x01 && cursor.len in 1..4) bits = cursor.asUInt()
+        }
+        return bits.takeIf { cursor.valid }
+    }
 
     fun buildHrvFrameRequest(index: Int): ByteArray =
         TlvCodec.buildMessage(SVC_RRI, 0x21) { putU16BE(0x01, index) }
@@ -470,15 +486,21 @@ object HealthProtocol {
     fun buildStateFrameRequest(index: Int): ByteArray =
         TlvCodec.buildMessage(SVC_FITNESS, 0x20) { putU16BE(0x01, index) }
 
-    fun parseStateFrame(body: ByteArray): List<IntensityStateParsed> {
+    fun parseStateFrame(body: ByteArray): List<IntensityStateParsed> = parseStateFrameResult(body).orEmpty()
+
+    internal fun parseStateFrameResult(body: ByteArray, expectedIndex: Int? = null): List<IntensityStateParsed>? {
         val root = TlvCursor(body)
         val entries = mutableListOf<IntensityStateParsed>()
+        var found = false
         while (root.next()) {
-            if (root.tag == 0x82 && !readStateEntries(root.children(), entries, ::parseIntensityState)) {
-                return emptyList()
+            if (expectedIndex != null && root.tag == 0x01 && root.len in 1..2 &&
+                root.asInt() != expectedIndex) return null
+            if (root.tag == 0x82) {
+                found = true
+                if (!readStateEntries(root.children(), entries, ::parseIntensityState)) return null
             }
         }
-        return if (root.valid) entries else emptyList()
+        return entries.takeIf { root.valid && (found || TlvCodec.readStatus7F(body) == SettingProtocol.STATUS_SUCCESS) }
     }
 
     private fun parseIntensityState(sample: TlvCursor): IntensityStateParsed? {

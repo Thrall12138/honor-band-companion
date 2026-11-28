@@ -18,9 +18,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         IntensityStateEntity::class,
         WorkoutPaceEntity::class,
         WorkoutDetailPointEntity::class,
+        WorkoutRecoveryEntity::class,
+        BandSyncCursorEntity::class,
         WatchFaceProjectEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -109,6 +111,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE band_sync_cursors (
+                        deviceKey TEXT NOT NULL, dataset TEXT NOT NULL, confirmedThrough INTEGER NOT NULL,
+                        PRIMARY KEY(deviceKey, dataset)
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE workout_recovery_hr (
+                        recordId INTEGER NOT NULL, startEpochSec INTEGER NOT NULL, endEpochSec INTEGER NOT NULL,
+                        oneMinute INTEGER NOT NULL, twoMinutes INTEGER NOT NULL,
+                        PRIMARY KEY(recordId, startEpochSec)
+                    )
+                """.trimIndent())
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -119,7 +139,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "honor_band_companion.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build().also { instance = it }
             }
     }

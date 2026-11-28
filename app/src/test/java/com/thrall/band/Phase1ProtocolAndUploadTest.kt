@@ -65,12 +65,12 @@ class Phase1ProtocolAndUploadTest {
         val epochSec = 1_764_160_123L
         val zone = TimeZone.getTimeZone("GMT-05:30")
         val encoded = SettingProtocol.encodeTimezoneBytes(epochSec * 1000L, zone)
-        assertEquals(0x85 to 0x9E, encoded)
+        assertEquals(0x85 to 0x1E, encoded)
 
         val message = SettingProtocol.buildSetTimeClockRequest(epochSec, encoded)
         assertArrayEquals(hex("01 05"), message.copyOfRange(0, 2))
         val decoded = SettingProtocol.parseGetTimeClock(message.copyOfRange(2, message.size))
-        assertEquals(BandClockInfo(epochSec, 0x85, 0x9E), decoded)
+        assertEquals(BandClockInfo(epochSec, 0x85, 0x1E), decoded)
         assertEquals(-330, requireNotNull(decoded).offsetMinutes)
     }
 

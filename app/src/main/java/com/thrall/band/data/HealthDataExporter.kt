@@ -14,7 +14,8 @@ data class OfflineHealthBackup(
     val sleepSegments: List<SleepSegmentEntity> = emptyList(),
     val intensityStates: List<IntensityStateEntity> = emptyList(),
     val workoutPaces: List<WorkoutPaceEntity> = emptyList(),
-    val workoutDetailPoints: List<WorkoutDetailPointEntity> = emptyList()
+    val workoutDetailPoints: List<WorkoutDetailPointEntity> = emptyList(),
+    val workoutRecovery: List<WorkoutRecoveryEntity> = emptyList()
 )
 
 object HealthDataExporter {
@@ -128,6 +129,16 @@ object HealthDataExporter {
                 "groundContactMs" to row.groundContactMs,
                 "verticalOscillationMm" to row.verticalOscillationMm,
                 "frameIndex" to row.frameIndex
+            )
+        }
+        append(",\"workoutRecovery\":")
+        appendJsonArray(backup.workoutRecovery) { row ->
+            appendJsonFields(
+                "recordId" to row.recordId,
+                "startEpochSec" to row.startEpochSec,
+                "endEpochSec" to row.endEpochSec,
+                "oneMinute" to row.oneMinute,
+                "twoMinutes" to row.twoMinutes
             )
         }
         append('}')

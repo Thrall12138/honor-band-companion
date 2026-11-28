@@ -8,6 +8,31 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BandDao {
+    @Query("SELECT confirmedThrough FROM band_sync_cursors WHERE deviceKey = :deviceKey AND dataset = :dataset")
+    suspend fun syncCursor(deviceKey: String, dataset: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putSyncCursor(cursor: BandSyncCursorEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWorkoutRecovery(records: List<WorkoutRecoveryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreWorkoutRecovery(records: List<WorkoutRecoveryEntity>): List<Long>
+
+    @Query("SELECT * FROM workout_recovery_hr")
+    suspend fun getAllWorkoutRecovery(): List<WorkoutRecoveryEntity>
+
+    @Query("""SELECT * FROM workout_recovery_hr WHERE recordId = :recordId
+        AND startEpochSec BETWEEN :startSec AND :endSec ORDER BY startEpochSec DESC LIMIT 1""")
+    fun observeWorkoutRecovery(recordId: Int, startSec: Long, endSec: Long): Flow<WorkoutRecoveryEntity?>
+
+    @Query("SELECT * FROM daily_summary WHERE dayEpochSec = :daySec LIMIT 1")
+    suspend fun getDailySummary(daySec: Long): DailySummaryEntity?
+
+    @Query("UPDATE daily_summary SET restingHr = :heartRate WHERE dayEpochSec = :daySec")
+    suspend fun setDailyRestingHr(daySec: Long, heartRate: Int)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun restoreDailySummaries(records: List<DailySummaryEntity>): List<Long>
 
