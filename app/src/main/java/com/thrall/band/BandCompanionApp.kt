@@ -10,6 +10,7 @@ import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
 import com.thrall.band.data.AppDatabase
 import com.thrall.band.data.BandRepository
 import com.thrall.band.data.DevicePreferencesStore
+import com.thrall.band.data.AppearanceStore
 import com.thrall.band.watchface.MagicWfAssetRenderer
 import com.thrall.band.watchface.WatchFaceAssetStore
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,8 @@ class BandCompanionApp : Application() {
     lateinit var database: AppDatabase
         private set
     lateinit var preferencesStore: DevicePreferencesStore
+        private set
+    lateinit var appearanceStore: AppearanceStore
         private set
     lateinit var connectionManager: BandConnectionManager
         private set
@@ -44,6 +47,7 @@ class BandCompanionApp : Application() {
         super.onCreate()
         database = AppDatabase.getInstance(this)
         preferencesStore = DevicePreferencesStore(this)
+        appearanceStore = AppearanceStore(this)
         connectionManager = BandConnectionManager(this)
         dailyToolsBridge = BandDailyToolsBridge(
             context = this,

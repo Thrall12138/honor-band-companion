@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.thrall.band.ui.MainScreen
 import com.thrall.band.ui.MainViewModel
@@ -32,7 +34,8 @@ class MainActivity : ComponentActivity() {
         handleAutoSyncIntent(intent)
 
         setContent {
-            HonorBandTheme {
+            val appearance by viewModel.appearance.collectAsState()
+            HonorBandTheme(appearance) {
                 MainScreen(viewModel = viewModel)
             }
         }
@@ -58,7 +61,9 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.BLUETOOTH_CONNECT
         ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
+        if (granted) {
+            (application as BandCompanionApp).connectionManager.ensureConnectedAsync()
+        } else {
             btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
         }
     }

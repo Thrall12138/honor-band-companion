@@ -1,5 +1,7 @@
 package com.thrall.band.data
 
+internal const val CSV_HEADER = "dayEpochSec,steps,calories,distanceMeters,activeMinutes,climbHeightMeters,restingHr"
+
 data class OfflineHealthBackup(
     val exportedAtEpochSec: Long,
     val model: String,
@@ -7,12 +9,17 @@ data class OfflineHealthBackup(
     val dailySummaries: List<DailySummaryEntity>,
     val sleepSessions: List<SleepSessionEntity>,
     val hrvSamples: List<HrvSampleEntity>,
-    val workouts: List<WorkoutSummaryEntity>
+    val workouts: List<WorkoutSummaryEntity>,
+    val minuteSamples: List<MinuteSampleEntity> = emptyList(),
+    val sleepSegments: List<SleepSegmentEntity> = emptyList(),
+    val intensityStates: List<IntensityStateEntity> = emptyList(),
+    val workoutPaces: List<WorkoutPaceEntity> = emptyList(),
+    val workoutDetailPoints: List<WorkoutDetailPointEntity> = emptyList()
 )
 
 object HealthDataExporter {
     fun toJson(backup: OfflineHealthBackup): String = buildString {
-        append("{\"exportedAtEpochSec\":").append(backup.exportedAtEpochSec)
+        append("{\"version\":2,\"exportedAtEpochSec\":").append(backup.exportedAtEpochSec)
         append(",\"model\":")
         appendJsonString(backup.model)
         append(",\"firmwareVersion\":")
@@ -71,11 +78,63 @@ object HealthDataExporter {
                 "paceIndex" to workout.paceIndex
             )
         }
+        append(",\"minuteSamples\":")
+        appendJsonArray(backup.minuteSamples) { row ->
+            appendJsonFields(
+                "epochMinuteSec" to row.epochMinuteSec,
+                "metricCode" to row.metricCode,
+                "valueInt" to row.valueInt,
+                "frameIndex" to row.frameIndex
+            )
+        }
+        append(",\"sleepSegments\":")
+        appendJsonArray(backup.sleepSegments) { row ->
+            appendJsonFields(
+                "sessionDaySec" to row.sessionDaySec,
+                "startEpochSec" to row.startEpochSec,
+                "durationSec" to row.durationSec,
+                "stageCode" to row.stageCode
+            )
+        }
+        append(",\"intensityStates\":")
+        appendJsonArray(backup.intensityStates) { row ->
+            appendJsonFields(
+                "startEpochSec" to row.startEpochSec,
+                "endEpochSec" to row.endEpochSec,
+                "motionType" to row.motionType
+            )
+        }
+        append(",\"workoutPaces\":")
+        appendJsonArray(backup.workoutPaces) { row ->
+            appendJsonFields(
+                "recordId" to row.recordId,
+                "pointIndex" to row.pointIndex,
+                "distanceMeters" to row.distanceMeters,
+                "unit" to row.unit,
+                "paceSeconds" to row.paceSeconds
+            )
+        }
+        append(",\"workoutDetailPoints\":")
+        appendJsonArray(backup.workoutDetailPoints) { row ->
+            appendJsonFields(
+                "recordId" to row.recordId,
+                "epochSec" to row.epochSec,
+                "heartRate" to row.heartRate,
+                "speed" to row.speed,
+                "stepFreq" to row.stepFreq,
+                "calorie" to row.calorie,
+                "elevation" to row.elevation,
+                "strideCm" to row.strideCm,
+                "groundContactMs" to row.groundContactMs,
+                "verticalOscillationMm" to row.verticalOscillationMm,
+                "frameIndex" to row.frameIndex
+            )
+        }
         append('}')
     }
 
     fun dailySummariesToCsv(summaries: List<DailySummaryEntity>): String = buildString {
-        appendLine("dayEpochSec,steps,calories,distanceMeters,activeMinutes,climbHeightMeters,restingHr")
+        appendLine(CSV_HEADER)
         for (summary in summaries.sortedBy { it.dayEpochSec }) {
             append(summary.dayEpochSec).append(',')
             append(summary.totalSteps).append(',')
@@ -118,11 +177,15 @@ object HealthDataExporter {
         append(']')
     }
 
-    private fun StringBuilder.appendJsonNumbers(vararg fields: Pair<String, Number?>) {
+    private fun StringBuilder.appendJsonNumbers(vararg fields: Pair<String, Number?>) =
+        appendJsonFields(*fields)
+
+    private fun StringBuilder.appendJsonFields(vararg fields: Pair<String, Any?>) {
         append('{')
         fields.forEachIndexed { index, (name, value) ->
             if (index > 0) append(',')
-            append('"').append(name).append("\":").append(value)
+            append('"').append(name).append("\":")
+            if (value is String) appendJsonString(value) else append(value)
         }
         append('}')
     }

@@ -98,7 +98,7 @@ class Phase2MagicWfCompilerTest {
             }
             assertEquals(iconCounts[index], resourceNames.size)
             assertTrue(resourceNames.all { it.toInt() in 14..verified.bitmapCount })
-            val numberId = listOf(0, 9, 0, 2, 1, null)[index]
+            val numberId = listOf(0, 9, 0, 4, 1, null)[index]
             if (numberId == null) {
                 assertEquals(1, layers.size)
             } else {
@@ -106,6 +106,9 @@ class Phase2MagicWfCompilerTest {
                 assertEquals(3, layers[1].int(2))
                 assertEquals(numberId, combined.int(5))
                 assertEquals((14..23).map { "0$it" }, combined.strings(1))
+                if (metrics[index] == WatchFaceMetric.WEATHER) {
+                    assertEquals(listOf("025"), combined.strings(6))
+                }
             }
         }
         val original = assets.spec.widget(WatchFaceMetric.HEART_RATE)

@@ -1,8 +1,5 @@
 package com.thrall.band.ui
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -30,7 +27,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -109,7 +105,6 @@ internal fun DeviceSettingsTab(
                     val syncingGoals by viewModel.isSyncingGoals.collectAsState()
                     TimeSettingsCard(metadata, viewModel::syncTime, viewModel::setTimeDisplayFormat)
                     DailyRingGoalsCard(metadata, syncingGoals, viewModel::syncGoalsToBand)
-                    OfflineBackupCard(viewModel::exportHealthBackupJson, viewModel::exportDailySummaryCsv)
                 }
                 DevicePage.APPS -> SettingsPanel {
                     SettingToggle("手环日程", metadata.scheduleEnabled, subtitle = "管理穿戴设备上的日程开关", onChange = viewModel::setScheduleEnabled)
@@ -236,25 +231,6 @@ private fun DailyRingGoalsCard(
             enabled = !isSyncing
         ) {
             Text(if (isSyncing) "正在同步目标" else "同步目标到手环")
-        }
-    }
-}
-
-@Composable
-private fun OfflineBackupCard(onExportJson: (Uri) -> Unit, onExportCsv: (Uri) -> Unit) {
-    val jsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) onExportJson(uri)
-    }
-    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        if (uri != null) onExportCsv(uri)
-    }
-
-    DeviceToolCard("纯离线数据备份") {
-        OutlinedButton(onClick = { jsonLauncher.launch("huan-health-backup.json") }) {
-            Text("导出完整 JSON 备份")
-        }
-        OutlinedButton(onClick = { csvLauncher.launch("huan-daily-summary.csv") }) {
-            Text("导出每日汇总 CSV")
         }
     }
 }

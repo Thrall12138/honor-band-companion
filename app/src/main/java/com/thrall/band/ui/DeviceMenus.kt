@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -316,16 +317,21 @@ internal fun NotificationSettings(metadata: DeviceMetadataUiState, viewModel: Ma
         if (apps.isEmpty()) {
             Text("暂无可列出的应用", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
         }
-        for ((pkg, title) in apps) {
-            SettingToggle(title, metadata.notifAllowAllApps || pkg in metadata.notifAllowedPackages, enabled) { allowed ->
-                viewModel.updateNotificationPrefs { settings ->
-                    val previous = if (settings.notifAllowAllApps) {
-                        settings.notifAllowedPackages + apps.map { it.first }
-                    } else settings.notifAllowedPackages
-                    settings.copy(notifAllowAllApps = false, notifAllowedPackages = if (allowed) previous + pkg else previous - pkg)
+        val orderedApps = remember(apps, metadata.notifAllowedPackages, metadata.notifAllowAllApps) {
+            apps.sortedByDescending { metadata.notifAllowAllApps || it.first in metadata.notifAllowedPackages }
+        }
+        for ((pkg, title) in orderedApps) {
+            key(pkg) {
+                SettingToggle(title, metadata.notifAllowAllApps || pkg in metadata.notifAllowedPackages, enabled) { allowed ->
+                    viewModel.updateNotificationPrefs { settings ->
+                        val previous = if (settings.notifAllowAllApps) {
+                            settings.notifAllowedPackages + apps.map { it.first }
+                        } else settings.notifAllowedPackages
+                        settings.copy(notifAllowAllApps = false, notifAllowedPackages = if (allowed) previous + pkg else previous - pkg)
+                    }
                 }
+                SettingDivider()
             }
-            SettingDivider()
         }
     }
 }

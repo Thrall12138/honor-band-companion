@@ -16,7 +16,10 @@
         </intent>
     </queries>
 
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <application
+        android:enableOnBackInvokedCallback="true"
         android:name=".BandCompanionApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

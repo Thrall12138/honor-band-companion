@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.Ringtone
@@ -11,6 +12,9 @@ import android.media.RingtoneManager
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import android.view.KeyEvent
@@ -21,7 +25,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -220,7 +226,11 @@ class BandFindPhoneController(
                 if (packet.isEncrypted || packet.serviceId != SettingProtocol.SVC_LOST || packet.commandId != 0x01) {
                     return@collect
                 }
-                val ring = SettingProtocol.parseFindPhoneEvent(packet.body) ?: return@collect
+                val ring = SettingProtocol.parseFindPhoneEvent(packet.body)
+                if (ring == null) {
+                    logInfo("FIND_PHONE_EVENT_INVALID size=${packet.body.size}")
+                    return@collect
+                }
                 onRingStateChanged(ring)
                 logInfo("FIND_PHONE_EVENT ring=$ring")
             }
@@ -285,8 +295,9 @@ class BandDailyToolsBridge(
     val isFindPhoneRinging: StateFlow<Boolean> = _isFindPhoneRinging.asStateFlow()
     val findPhoneController = BandFindPhoneController(transport, ::handleFindPhoneRingState)
 
-    @Volatile
     private var activeRingtone: Ringtone? = null
+    private var ringTimeout: Job? = null
+    private val findPhoneVibrator = context.getSystemService(VibratorManager::class.java)?.defaultVibrator
 
     @Volatile
     private var listenerComponent: ComponentName? = null
@@ -302,27 +313,51 @@ class BandDailyToolsBridge(
 
     suspend fun stopFindPhoneRinging(): Boolean = findPhoneController.stopPhoneRingAndAck()
 
-    @Synchronized
     private fun handleFindPhoneRingState(ring: Boolean) {
-        _isFindPhoneRinging.value = ring
-        try {
+        val scope = bridgeScope ?: return
+        scope.launch(Dispatchers.Main.immediate) {
+            ringTimeout?.cancel()
+            ringTimeout = null
             if (!ring) {
-                activeRingtone?.stop()
-                activeRingtone = null
-                return
+                stopLocalFinder()
+                return@launch
             }
 
-            val ringtone = activeRingtone ?: RingtoneManager.getRingtone(
-                context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            ) ?: return
-            activeRingtone = ringtone
-            if (!ringtone.isPlaying) {
-                ringtone.isLooping = true
-                ringtone.play()
+            if (!_isFindPhoneRinging.value) startLocalFinder()
+            _isFindPhoneRinging.value = true
+            ringTimeout = launch {
+                delay(60_000)
+                stopLocalFinder()
             }
-        } catch (exception: RuntimeException) {
-            Log.w("BandCompanion", "FIND_PHONE_RINGTONE_FAILED ring=$ring", exception)
         }
+    }
+
+    private fun startLocalFinder() {
+        runCatching {
+            val uri = RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            activeRingtone = RingtoneManager.getRingtone(context, uri)?.apply {
+                audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                isLooping = true
+                play()
+            }
+        }.onFailure { Log.w("BandCompanion", "FIND_PHONE_RINGTONE_FAILED", it) }
+        runCatching {
+            findPhoneVibrator?.vibrate(
+                VibrationEffect.createWaveform(longArrayOf(0, 550, 350, 550, 850), 0),
+                VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
+            )
+        }.onFailure { Log.w("BandCompanion", "FIND_PHONE_VIBRATION_FAILED", it) }
+    }
+
+    private fun stopLocalFinder() {
+        _isFindPhoneRinging.value = false
+        runCatching { activeRingtone?.stop() }
+        activeRingtone = null
+        runCatching { findPhoneVibrator?.cancel() }
     }
 
     fun updateActiveListenerComponent(component: ComponentName?) {

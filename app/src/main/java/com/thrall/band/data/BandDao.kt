@@ -8,6 +8,48 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BandDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreDailySummaries(records: List<DailySummaryEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreSleepSessions(records: List<SleepSessionEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreHrvSamples(records: List<HrvSampleEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreWorkouts(records: List<WorkoutSummaryEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreMinuteSamples(records: List<MinuteSampleEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreSleepSegments(records: List<SleepSegmentEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreIntensityStates(records: List<IntensityStateEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreWorkoutPaces(records: List<WorkoutPaceEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreWorkoutDetailPoints(records: List<WorkoutDetailPointEntity>): List<Long>
+
+    @Query("SELECT * FROM minute_samples")
+    suspend fun getAllMinuteSamples(): List<MinuteSampleEntity>
+
+    @Query("SELECT * FROM sleep_segments")
+    suspend fun getAllSleepSegments(): List<SleepSegmentEntity>
+
+    @Query("SELECT * FROM intensity_states")
+    suspend fun getAllIntensityStates(): List<IntensityStateEntity>
+
+    @Query("SELECT * FROM workout_paces")
+    suspend fun getAllWorkoutPaces(): List<WorkoutPaceEntity>
+
+    @Query("SELECT * FROM workout_detail_points")
+    suspend fun getAllWorkoutDetailPoints(): List<WorkoutDetailPointEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDailySummary(entity: DailySummaryEntity)
 
@@ -78,7 +120,7 @@ interface BandDao {
     @Query("SELECT * FROM sleep_sessions ORDER BY sessionDaySec DESC")
     suspend fun getAllSleepSessions(): List<SleepSessionEntity>
 
-    @Query("SELECT * FROM hrv_samples ORDER BY startEpochSec DESC LIMIT 2000")
+    @Query("SELECT * FROM hrv_samples ORDER BY startEpochSec DESC")
     suspend fun getAllHrvSamples(): List<HrvSampleEntity>
 
     @Query("SELECT * FROM workout_summaries ORDER BY startEpochSec DESC")

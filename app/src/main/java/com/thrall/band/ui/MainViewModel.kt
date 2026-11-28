@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.thrall.band.BandCompanionApp
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.WeatherDraft
@@ -13,6 +14,8 @@ import com.thrall.band.ble.protocol.MagicWfInfoParsed
 import com.thrall.band.ble.protocol.UploadProgress
 import com.thrall.band.ble.protocol.WatchFaceItemParsed
 import com.thrall.band.data.DeviceMetadataUiState
+import com.thrall.band.data.AppAppearance
+import com.thrall.band.data.HealthDataImporter
 import com.thrall.band.data.HealthDay
 import com.thrall.band.data.WatchFaceProjectEntity
 import com.thrall.band.data.WorkoutDetailPointEntity
@@ -48,6 +51,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val metadataState: StateFlow<DeviceMetadataUiState> = repository.metadataState
     val uploadProgress: StateFlow<UploadProgress> = repository.uploadProgress
     val isFindPhoneRinging: StateFlow<Boolean> = repository.isFindPhoneRinging
+    val appearance = app.appearanceStore.state
+    private val _restoringBackup = MutableStateFlow(false)
+    val restoringBackup = _restoringBackup.asStateFlow()
+
+    fun updateAppearance(transform: (AppAppearance) -> AppAppearance) = app.appearanceStore.update(transform)
 
     private val _selectedHistoryDate = MutableStateFlow(LocalDate.now())
     val selectedHistoryDate: StateFlow<LocalDate> = _selectedHistoryDate.asStateFlow()
@@ -446,7 +454,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportHealthBackupJson(uri: Uri) =
-        exportHealthData(uri, "已导出完整 JSON 备份", repository::buildOfflineBackupJson)
+        exportHealthData(uri, "已导出健康数据备份") {
+            app.database.withTransaction { repository.buildOfflineBackupJson() }
+        }
 
     fun exportDailySummaryCsv(uri: Uri) =
         exportHealthData(uri, "已导出每日汇总 CSV", repository::buildDailySummaryCsv)
@@ -464,6 +474,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw cancelled
             } catch (_: Exception) {
                 "导出失败"
+            }
+        }
+    }
+
+    fun restoreHealthBackup(uri: Uri) {
+        if (_restoringBackup.value) return
+        _restoringBackup.value = true
+        viewModelScope.launch {
+            try {
+                val added = withContext(Dispatchers.IO) {
+                    val stream = checkNotNull(app.contentResolver.openInputStream(uri))
+                    val contents = stream.use {
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        var count = it.read(buffer)
+                        while (count != -1) {
+                            require(output.size() <= HealthDataImporter.MAX_BACKUP_BYTES - count)
+                            output.write(buffer, 0, count)
+                            count = it.read(buffer)
+                        }
+                        output.toString(Charsets.UTF_8.name())
+                    }
+                    HealthDataImporter.restore(app.database, HealthDataImporter.parse(contents))
+                }
+                _actionMessage.value = if (added == 0) "没有新记录需要恢复" else "已恢复 ${added} 条记录"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _actionMessage.value = "无法恢复，请选择「环」导出的 JSON 或 CSV 备份"
+            } finally {
+                _restoringBackup.value = false
             }
         }
     }

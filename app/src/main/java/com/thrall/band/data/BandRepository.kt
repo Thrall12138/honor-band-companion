@@ -128,7 +128,12 @@ class BandRepository(
                 dailySummaries = dao.getAllDailySummaries(),
                 sleepSessions = dao.getAllSleepSessions(),
                 hrvSamples = dao.getAllHrvSamples(),
-                workouts = dao.getAllWorkouts()
+                workouts = dao.getAllWorkouts(),
+                minuteSamples = dao.getAllMinuteSamples(),
+                sleepSegments = dao.getAllSleepSegments(),
+                intensityStates = dao.getAllIntensityStates(),
+                workoutPaces = dao.getAllWorkoutPaces(),
+                workoutDetailPoints = dao.getAllWorkoutDetailPoints()
             )
         )
     }

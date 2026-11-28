@@ -19,13 +19,14 @@ val hasLocalKeystore = keystorePropsFile.exists() && localKeystoreFile.exists()
 android {
     namespace = "com.thrall.band"
     compileSdk = 35
+    sourceSets["main"].java.srcDir(rootProject.file("vendor/material-color-utilities/src"))
 
     defaultConfig {
         applicationId = "com.thrall.band"
         minSdk = 33
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.7.6"
+        versionCode = 17
+        versionName = "0.7.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -106,6 +107,8 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
+    compileOnly("com.google.errorprone:error_prone_annotations:2.18.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")

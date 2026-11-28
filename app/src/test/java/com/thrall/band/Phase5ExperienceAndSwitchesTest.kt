@@ -13,6 +13,12 @@ import com.thrall.band.ble.protocol.SleepSwitchParsed
 import com.thrall.band.ble.protocol.Spo2SwitchParsed
 import com.thrall.band.data.DailySummaryEntity
 import com.thrall.band.data.HealthDataExporter
+import com.thrall.band.data.HealthDataImporter
+import com.thrall.band.data.MinuteSampleEntity
+import com.thrall.band.data.SleepSegmentEntity
+import com.thrall.band.data.IntensityStateEntity
+import com.thrall.band.data.WorkoutPaceEntity
+import com.thrall.band.data.WorkoutDetailPointEntity
 import com.thrall.band.data.HrvSampleEntity
 import com.thrall.band.data.OfflineHealthBackup
 import com.thrall.band.data.SleepSessionEntity
@@ -252,7 +258,15 @@ class Phase5ExperienceAndSwitchesTest {
             "workouts":[{"recordId":3,"sportType":4,"startEpochSec":106,"durationSec":321,"distanceMeters":1500,
             "calories":110,"avgHr":132,"paceIndex":12}]}
         """.trimIndent().replace("\n", "")
-        assertEquals(expected, HealthDataExporter.toJson(backup))
+        assertEquals(backup, HealthDataImporter.parse(expected))
+        val detailed = backup.copy(
+            minuteSamples = listOf(MinuteSampleEntity(61L, "heart_rate", 68, 1)),
+            sleepSegments = listOf(SleepSegmentEntity(100L, 102L, 60, 1)),
+            intensityStates = listOf(IntensityStateEntity(61L, 120L, 2)),
+            workoutPaces = listOf(WorkoutPaceEntity(3, 1, 500, 0, 274)),
+            workoutDetailPoints = listOf(WorkoutDetailPointEntity(3, 107L, 132, null, null, 15, -9, null, null, null, 2))
+        )
+        assertEquals(detailed, HealthDataImporter.parse(HealthDataExporter.toJson(detailed)))
     }
 
     @Test
@@ -274,7 +288,9 @@ class Phase5ExperienceAndSwitchesTest {
             "hrvSamples":[{"startEpochSec":1,"endEpochSec":2,"algVersion":3,"sdnn":null,"rmssd":null,"frameIndex":4},
             {"startEpochSec":5,"endEpochSec":6,"algVersion":3,"sdnn":7.5,"rmssd":8.25,"frameIndex":4}],"workouts":[]}
         """.trimIndent().replace("\n", "")
-        assertEquals(expected, HealthDataExporter.toJson(backup))
+        val validSamples = backup.copy(hrvSamples = backup.hrvSamples.drop(1))
+        assertEquals(validSamples, HealthDataImporter.parse(expected))
+        assertEquals(validSamples, HealthDataImporter.parse(HealthDataExporter.toJson(backup)))
     }
 
     @Test
@@ -287,6 +303,11 @@ class Phase5ExperienceAndSwitchesTest {
             header + "100,20,8,15,3,2,\n" + "200,30,9,24,4,3,58\n",
             HealthDataExporter.dailySummariesToCsv(listOf(newer, older))
         )
+        val restored = HealthDataImporter.parse("\uFEFF" + header + "100,20,8,15,3,2,\n200,30,9,24,4,3,58")
+        assertEquals(listOf(older.copy(updatedAtEpochSec = 0), newer.copy(updatedAtEpochSec = 0)), restored.dailySummaries)
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            HealthDataImporter.parse(header + "100,20,8,15,3,2,\n200,bad,9,24,4,3,58")
+        }
     }
 
     private class FakeBandTransport : BandTransport {

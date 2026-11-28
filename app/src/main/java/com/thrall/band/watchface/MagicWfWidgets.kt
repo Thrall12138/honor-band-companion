@@ -17,7 +17,8 @@ internal val WatchFaceMetric.binding: WidgetBinding
         WatchFaceMetric.STEPS -> WidgetBinding(10, numberValue = 0, sampleNumber = "8520")
         WatchFaceMetric.BATTERY -> WidgetBinding(17, 22, 243, 9, 8, "80", true, "%")
         WatchFaceMetric.HEART_RATE -> WidgetBinding(11, numberValue = 0, sampleNumber = "72", placeholder = true)
-        WatchFaceMetric.WEATHER -> WidgetBinding(21, 28, 248, 2, 1, "24", true, "°")
+        // The weather icon and signed current temperature use separate firmware values.
+        WatchFaceMetric.WEATHER -> WidgetBinding(21, 28, 248, 4, 1, "-9", true, "°")
         WatchFaceMetric.CALORIES -> WidgetBinding(12, numberValue = 1, sampleNumber = "360")
         WatchFaceMetric.MOON_PHASE -> WidgetBinding(21, 8, 116, sampleIcon = 2)
     }
