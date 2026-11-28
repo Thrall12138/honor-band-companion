@@ -6,9 +6,49 @@ import java.util.Locale
 
 data class RectSpec(val x: Int, val y: Int, val width: Int, val height: Int)
 
-enum class WatchFaceFontStyle { ROUND_SANS, SERIF_EDITORIAL, MONO_TECH, CONDENSED_BOLD }
+enum class WatchFaceFontStyle(val label: String) {
+    ROUND_SANS("圆体"),
+    SERIF_EDITORIAL("衬线"),
+    MONO_TECH("等宽"),
+    CONDENSED_BOLD("紧凑"),
+    ITALIC("斜体"),
+    HEAVY("粗黑"),
+    LIGHT("细线"),
+    HANDWRITTEN("手写"),
+    OUTLINE("描边")
+}
 
 enum class BackdropPreset { OCEAN_NIGHT, SUNSET_GLOW, FOREST_MIST, CARBON_MINIMAL }
+
+internal val defaultWatchFaceGradient = 0xff10213d.toInt() to 0xff206880.toInt()
+internal val clockWeightRange = -3..3
+
+enum class WatchFaceMetric(val label: String) {
+    STEPS("步数"),
+    BATTERY("电量"),
+    HEART_RATE("心率"),
+    WEATHER("天气"),
+    CALORIES("热量"),
+    MOON_PHASE("月相");
+
+    fun defaultRect(canvasWidth: Int, canvasHeight: Int): RectSpec {
+        val width = (canvasWidth * 42 / 100).coerceAtLeast(1)
+        val height = (canvasHeight * 7 / 100).coerceAtLeast(1)
+        val x = canvasWidth * (8 + (ordinal % 2) * 48) / 100
+        val y = canvasHeight * (40 + (ordinal / 2) * 12) / 100
+        return RectSpec(x, y, width, height)
+    }
+}
+
+data class WatchFaceWidgetSpec(val enabled: Boolean, val rect: RectSpec)
+
+private val rgbHex = Regex("[0-9a-fA-F]{6}")
+
+internal fun parseWatchFaceColor(input: String): Int? =
+    input.trim().removePrefix("#").takeIf(rgbHex::matches)?.toInt(16)?.or(0xff000000.toInt())
+
+internal fun watchFaceColorHex(color: Int): String =
+    "#" + (color and 0xffffff).toString(16).uppercase(Locale.ROOT).padStart(6, '0')
 
 data class MagicWfProjectSpec(
     val projectId: String,
@@ -28,8 +68,16 @@ data class MagicWfProjectSpec(
     val depthEnabled: Boolean = false,
     val useSyntheticDepthMask: Boolean = false,
     val blurRadius: Int = 0,
-    val showShadow: Boolean = true
-)
+    val showShadow: Boolean = true,
+    val widgets: Map<WatchFaceMetric, WatchFaceWidgetSpec> = emptyMap(),
+    val fontWeightOffset: Int = 0
+) {
+    fun widget(metric: WatchFaceMetric): WatchFaceWidgetSpec =
+        widgets[metric] ?: WatchFaceWidgetSpec(false, metric.defaultRect(widthPx, heightPx))
+
+    fun withWidget(metric: WatchFaceMetric, widget: WatchFaceWidgetSpec): MagicWfProjectSpec =
+        copy(widgets = widgets + (metric to widget))
+}
 
 object WatchFaceProjectConfigCodec {
     fun encode(spec: MagicWfProjectSpec): String {
@@ -46,6 +94,7 @@ object WatchFaceProjectConfigCodec {
                 "fontStyle" to spec.fontStyle.name,
                 "customFontPath" to spec.customFontPath,
                 "fontScaleSp" to spec.fontScaleSp,
+                "fontWeightOffset" to spec.fontWeightOffset.coerceIn(clockWeightRange),
                 "fontColorArgb" to spec.fontColorArgb,
                 "backdropPreset" to spec.backdropPreset.name,
                 "bgImagePath" to spec.bgImagePath,
@@ -53,7 +102,8 @@ object WatchFaceProjectConfigCodec {
                 "depthEnabled" to spec.depthEnabled,
                 "useSyntheticDepthMask" to spec.useSyntheticDepthMask,
                 "blurRadius" to spec.blurRadius,
-                "showShadow" to spec.showShadow
+                "showShadow" to spec.showShadow,
+                "widgets" to spec.widgets
             )
         }
     }
@@ -84,6 +134,7 @@ object WatchFaceProjectConfigCodec {
             fontScaleSp = fields.read("fontScaleSp", base.fontScaleSp) {
                 (it as? JsonNumber)?.text?.toFloatOrNull()?.takeIf(Float::isFinite) ?: invalidJson()
             },
+            fontWeightOffset = fields.int("fontWeightOffset", base.fontWeightOffset).coerceIn(clockWeightRange),
             fontColorArgb = fields.int("fontColorArgb", base.fontColorArgb),
             backdropPreset = fields.read("backdropPreset", base.backdropPreset) {
                 enumValueOf<BackdropPreset>(it as? String ?: invalidJson())
@@ -93,7 +144,26 @@ object WatchFaceProjectConfigCodec {
             depthEnabled = fields.bool("depthEnabled", base.depthEnabled),
             useSyntheticDepthMask = fields.bool("useSyntheticDepthMask", base.useSyntheticDepthMask),
             blurRadius = fields.int("blurRadius", base.blurRadius),
-            showShadow = fields.bool("showShadow", base.showShadow)
+            showShadow = fields.bool("showShadow", base.showShadow),
+            widgets = fields.read("widgets", base.widgets) {
+                val widgets = it as? JsonFields ?: invalidJson()
+                buildMap {
+                    for (metric in WatchFaceMetric.entries) {
+                        widgets.read<JsonFields?>(metric.name, null) { value ->
+                            value as? JsonFields ?: invalidJson()
+                        }?.let { widget ->
+                            val bounds = widget.read("rect", base.timeRect) { value ->
+                                val coordinates = value as? JsonFields ?: invalidJson()
+                                RectSpec(
+                                    coordinates.int("x"), coordinates.int("y"),
+                                    coordinates.int("width"), coordinates.int("height")
+                                )
+                            }
+                            put(metric, WatchFaceWidgetSpec(widget.bool("enabled", false), bounds))
+                        }
+                    }
+                }
+            }
         )
     } catch (_: IllegalArgumentException) {
         null
@@ -111,6 +181,8 @@ object WatchFaceProjectConfigCodec {
             when (value) {
                 is String -> appendQuoted(value)
                 is RectSpec -> appendObject("x" to value.x, "y" to value.y, "width" to value.width, "height" to value.height)
+                is WatchFaceWidgetSpec -> appendObject("enabled" to value.enabled, "rect" to value.rect)
+                is Map<*, *> -> appendObject(*value.entries.map { it.key.toString() to it.value }.toTypedArray())
                 else -> append(value)
             }
         }

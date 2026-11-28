@@ -2,25 +2,134 @@ package com.thrall.band
 
 import com.thrall.band.watchface.BackdropPreset
 import com.thrall.band.watchface.MagicWfBinaryCompiler
+import com.thrall.band.watchface.MagicWfBitmap
+import com.thrall.band.watchface.MagicWfPixelCodec
 import com.thrall.band.watchface.MagicWfProjectSpec
+import com.thrall.band.watchface.MagicWfWidgetAssets
 import com.thrall.band.watchface.RectSpec
 import com.thrall.band.watchface.SyntheticWatchFaceAssets
 import com.thrall.band.watchface.WatchFaceFontStyle
+import com.thrall.band.watchface.WatchFaceMetric
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
+import com.thrall.band.watchface.WatchFaceWidgetSpec
+import com.thrall.band.watchface.parseWatchFaceColor
+import com.thrall.band.watchface.watchFaceColorHex
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.zip.CRC32
-import java.util.zip.Inflater
 
 class Phase2MagicWfCompilerTest {
     private val defaultSpec = MagicWfProjectSpec("phase2", "Test Face", "20261127091533012")
+
+    @Test
+    fun clockWeightDefaultsForOldProjectsAndPersistsWithinSupportedBounds() {
+        val legacy = """{"projectId":"phase2","title":"Test Face","slotName":"slot"}"""
+        assertEquals(0, WatchFaceProjectConfigCodec.decode(legacy)?.fontWeightOffset)
+        for (offset in -3..3) {
+            val spec = defaultSpec.copy(fontWeightOffset = offset)
+            assertEquals(spec, WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(spec)))
+        }
+        val encoded = WatchFaceProjectConfigCodec.encode(defaultSpec).replace("\"fontWeightOffset\":0", "\"fontWeightOffset\":100")
+        assertEquals(3, WatchFaceProjectConfigCodec.decode(encoded)?.fontWeightOffset)
+    }
+
+    @Test
+    fun builtInClockStylesRoundTripWithTheSameWidgetSettings() {
+        val styles = WatchFaceFontStyle.entries
+        assertEquals(9, styles.size)
+        assertEquals(9, styles.map { it.label }.distinct().size)
+        val metric = WatchFaceMetric.HEART_RATE
+        val base = defaultSpec.withWidget(metric, WatchFaceWidgetSpec(true, RectSpec(40, 210, 120, 32)))
+        for (style in styles) {
+            val spec = base.copy(fontStyle = style)
+            assertEquals(spec, WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(spec)))
+        }
+    }
+
+    @Test
+    fun sixWidgetsCompileAsIndependentContainersWithDynamicResources() {
+        val metrics = WatchFaceMetric.entries
+        val iconCounts = listOf(1, 22, 1, 28, 1, 8)
+        val icons = metrics.zip(iconCounts).toMap()
+        val bitmap = MagicWfBitmap(1, 1, intArrayOf(-1))
+        val assets = SyntheticWatchFaceAssets.buildAssets(defaultSpec).copy(
+            spec = defaultSpec.copy(widgets = metrics.associateWith {
+                WatchFaceWidgetSpec(true, RectSpec(5 + it.ordinal * 13, 190 + it.ordinal * 20, 90, 26))
+            }),
+            widgets = MagicWfWidgetAssets(
+                digits = List(10) { bitmap },
+                icons = icons.mapValues { (_, count) -> List(count) { bitmap } },
+                suffixes = mapOf(WatchFaceMetric.WEATHER to bitmap, WatchFaceMetric.BATTERY to bitmap),
+                placeholder = bitmap,
+                minus = bitmap
+            )
+        )
+        val container = MagicWfBinaryCompiler.compile(assets)
+        val verified = MagicWfBinaryCompiler.parseAndVerify(container)
+        assertTrue(verified.reason, verified.ok)
+        assertEquals(13 + 10 + iconCounts.sum() + 4, verified.bitmapCount)
+        fun widgetElement(bytes: ByteArray, info: com.thrall.band.watchface.MagicWfVerifyResult): ProtoMessage {
+            val start = 12 + info.jsonLength
+            return ProtoMessage(bytes.copyOfRange(start, start + info.protoLength))
+                .messages(1).single { it.int(1) == 3 }
+        }
+        val widgets = widgetElement(container, verified).messages(8)
+        assertEquals((0..5).toList(), widgets.map { it.int(1) })
+        assertEquals(listOf(10, 17, 11, 21, 12, 21), widgets.map { it.int(8) })
+        for ((index, widget) in widgets.withIndex()) {
+            val line = widget.message(6)
+            val rect = line.message(14)
+            assertEquals(16, line.int(2))
+            assertEquals(
+                assets.spec.widget(metrics[index]).rect,
+                RectSpec(rect.int(1), rect.int(2), rect.int(3), rect.int(4))
+            )
+            val layers = line.messages(15)
+            val iconId = listOf(null, 243, null, 248, null, 116)[index]
+            val resourceNames = if (iconId == null) listOf(assertSingleRes(layers[0])) else {
+                val selected = layers[0].message(5)
+                assertEquals(iconId, selected.int(3))
+                selected.strings(1)
+            }
+            assertEquals(iconCounts[index], resourceNames.size)
+            assertTrue(resourceNames.all { it.toInt() in 14..verified.bitmapCount })
+            val numberId = listOf(0, 9, 0, 2, 1, null)[index]
+            if (numberId == null) {
+                assertEquals(1, layers.size)
+            } else {
+                val combined = layers[1].message(6)
+                assertEquals(3, layers[1].int(2))
+                assertEquals(numberId, combined.int(5))
+                assertEquals((14..23).map { "0$it" }, combined.strings(1))
+            }
+        }
+        val original = assets.spec.widget(WatchFaceMetric.HEART_RATE)
+        val editedSpec = assets.spec.withWidget(WatchFaceMetric.HEART_RATE, original.copy(enabled = false))
+        val second = MagicWfBinaryCompiler.compile(assets.copy(spec = editedSpec))
+        assertEquals(listOf(10, 17, 21, 12, 21),
+            widgetElement(second, MagicWfBinaryCompiler.parseAndVerify(second)).messages(8).map { it.int(8) })
+    }
+
+    @Test
+    fun savedProjectsKeepDisabledWidgetLocationsAndAcceptHexColors() {
+        val rect = RectSpec(149, 317, 110, 31)
+        val project = defaultSpec.withWidget(WatchFaceMetric.WEATHER, WatchFaceWidgetSpec(false, rect))
+            .withWidget(WatchFaceMetric.STEPS, WatchFaceWidgetSpec(true, RectSpec(3, 41, 111, 32)))
+        assertEquals(project, WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(project)))
+        val legacy = WatchFaceProjectConfigCodec.decode("""{"projectId":"phase2","title":"Test Face","slotName":"slot"}""")
+        assertEquals(emptyMap<WatchFaceMetric, WatchFaceWidgetSpec>(), legacy?.widgets)
+        val color = 0xff42a1de.toInt()
+        assertEquals(color, parseWatchFaceColor(" #42a1de "))
+        assertEquals(color, parseWatchFaceColor("42A1DE"))
+        assertEquals("#42A1DE", watchFaceColorHex(color))
+        assertNull(parseWatchFaceColor("#42A1D"))
+        assertNull(parseWatchFaceColor("#nothex"))
+    }
 
     @Test
     fun syntheticContainerVerifiesAndPreservesBitmapOrder() {
@@ -43,22 +152,22 @@ class Phase2MagicWfCompilerTest {
                 """{"blur":$blur,"dataType":0,"depth":$hasForeground,"fontColor":"color_white","isAutoChecked":false,"isCrop":$hasForeground,"screenWidth":286,"timeFont":"HonorDigits_Round","timeLocation":"$location"}""",
                 json
             )
-            val expected = listOf(assets.previewPng, assets.bgPng) + listOfNotNull(assets.foregroundPng) +
-                assets.digitPngs + listOf(assets.colonPng)
+            val expected = (listOf(assets.preview, assets.background) + listOfNotNull(assets.foreground) +
+                assets.digits + listOf(assets.colon)).map(MagicWfPixelCodec::encode)
             assertEquals(expected.sumOf { it.size }, verified.totalBitmapBytes)
             val tableStart = 12 + verified.jsonLength + verified.protoLength
             val pngStart = tableStart + verified.bitmapCount * 8
             val buffer = ByteBuffer.wrap(container).order(ByteOrder.LITTLE_ENDIAN)
-            for ((index, png) in expected.withIndex()) {
+            for ((index, bitmap) in expected.withIndex()) {
                 val offset = buffer.getInt(tableStart + index * 8)
                 val length = buffer.getInt(tableStart + index * 8 + 4)
-                assertArrayEquals(png, container.copyOfRange(pngStart + offset, pngStart + offset + length))
+                assertArrayEquals(bitmap, container.copyOfRange(pngStart + offset, pngStart + offset + length))
             }
         }
     }
 
     @Test
-    fun verifierRejectsInvalidBitmapBoundsAndSignatures() {
+    fun verifierRejectsInvalidBitmapBoundsAndHeaders() {
         val assets = SyntheticWatchFaceAssets.buildAssets(defaultSpec)
         val container = MagicWfBinaryCompiler.compile(assets)
         val verified = MagicWfBinaryCompiler.parseAndVerify(container)
@@ -72,27 +181,40 @@ class Phase2MagicWfCompilerTest {
         assertFalse(MagicWfBinaryCompiler.parseAndVerify(withInt(8, -1)).ok)
         assertFalse(MagicWfBinaryCompiler.parseAndVerify(withInt(tableStart, 1)).ok)
         assertFalse(MagicWfBinaryCompiler.parseAndVerify(withInt(tableStart + 4, Int.MAX_VALUE)).ok)
-        val badPng = container.copyOf().apply { this[tableStart + verified.bitmapCount * 8] = 0 }
-        assertFalse(MagicWfBinaryCompiler.parseAndVerify(badPng).ok)
+        val badBitmap = container.copyOf().apply { this[tableStart + verified.bitmapCount * 8] = 0 }
+        assertFalse(MagicWfBinaryCompiler.parseAndVerify(badBitmap).ok)
     }
 
     @Test
-    fun syntheticAssetsDecodeAsPngAndPreviewShowsDepthOcclusion() {
+    fun targetBitmapHasPremultipliedBgraPixelsAndCompressesRuns() {
+        val opaque = 0xffff4001.toInt()
+        val translucent = 0x80804020.toInt()
+        val pixels = MagicWfBitmap(6, 1, intArrayOf(opaque, opaque, translucent, translucent, translucent, 0))
+        val encoded = MagicWfPixelCodec.encode(pixels)
+        val expected = "45 23 88 88 06 00 01 00 01 40 FF FF 01 40 FF FF 89 67 45 23 10 20 40 80 03 00 00 00 00 00 00 00"
+            .split(' ').map { it.toInt(16).toByte() }.toByteArray()
+        assertArrayEquals(expected, encoded)
+        assertTrue(MagicWfPixelCodec.isValid(encoded, 0, encoded.size))
+        encoded[24] = 4 // The declared run would exceed the six-pixel image.
+        assertFalse(MagicWfPixelCodec.isValid(encoded, 0, encoded.size))
+    }
+
+    @Test
+    fun syntheticResourcesPreserveAlphaAndPreviewShowsDepthOcclusion() {
         val spec = defaultSpec.copy(useSyntheticDepthMask = true, timeRect = RectSpec(0, 358, 286, 70))
         val behind = SyntheticWatchFaceAssets.buildAssets(spec)
         val inFront = SyntheticWatchFaceAssets.buildAssets(spec.copy(depthEnabled = true))
-        val foregroundPng = requireNotNull(behind.foregroundPng)
-        assertArrayEquals(foregroundPng, inFront.foregroundPng)
-        val foreground = readPng(foregroundPng)
+        val foreground = requireNotNull(behind.foreground)
+        assertArrayEquals(foreground.argb, requireNotNull(inFront.foreground).argb)
         assertEquals(spec.widthPx, foreground.width)
         assertEquals(spec.heightPx, foreground.height)
-        assertEquals(0, foreground.getRGB(0, 0) ushr 24)
-        assertTrue(foreground.getRGB(spec.widthPx / 2, spec.heightPx - 1) ushr 24 in 1..254)
+        assertEquals(0, foreground.argb[0] ushr 24)
+        assertTrue(foreground.argb[foreground.argb.size - spec.widthPx / 2] ushr 24 in 1..254)
 
-        val digits = behind.digitPngs.map(::readPng)
+        val digits = behind.digits
         assertEquals(1, digits.map { it.width to it.height }.distinct().size)
-        assertEquals(digits.first().height, readPng(behind.colonPng).height)
-        assertFalse(behind.previewPng.contentEquals(inFront.previewPng))
+        assertEquals(digits.first().height, behind.colon.height)
+        assertFalse(behind.preview.argb.contentEquals(inFront.preview.argb))
     }
 
     @Test
@@ -208,15 +330,17 @@ class Phase2MagicWfCompilerTest {
         val layers = line.messages(15)
         assertEquals((0..4).toList(), layers.map { it.int(1) })
         val start = if (hasForeground) 4 else 3
-        val digits = (start until start + 10).map { it.toString().padStart(3, '0') }
+        val clockResources = (start until start + 11).map { it.toString().padStart(3, '0') }
         assertEquals(if (hasForeground) "014" else "013", assertSingleRes(layers[2]))
         for ((index, valueType) in mapOf(0 to 59, 1 to 60, 3 to 61, 4 to 62)) {
             assertEquals(2, layers[index].int(2))
             val selected = layers[index].message(5)
-            assertEquals(digits, selected.strings(1))
+            assertEquals(clockResources, selected.strings(1))
             assertEquals(valueType, selected.int(3))
             assertOrigin(selected.message(2))
+            assertOrigin(selected.message(5))
         }
+        assertOrigin(layers[2].message(4).message(4))
     }
 
     private fun assertSingleRes(layer: ProtoMessage): String {
@@ -233,88 +357,6 @@ class Phase2MagicWfCompilerTest {
 
     private fun template(spec: MagicWfProjectSpec, hasForeground: Boolean): ProtoMessage =
         ProtoMessage(MagicWfBinaryCompiler.buildTemplateWatch2(spec, hasForeground))
-
-    private fun readPng(bytes: ByteArray): DecodedPng {
-        val signature = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
-        require(bytes.size >= signature.size && bytes.copyOfRange(0, signature.size).contentEquals(signature)) {
-            "Invalid PNG signature"
-        }
-        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
-        buffer.position(signature.size)
-        val compressed = ByteArrayOutputStream()
-        var width = 0
-        var height = 0
-        while (true) {
-            require(buffer.remaining() >= 12) { "Missing or truncated PNG chunk" }
-            val length = buffer.getInt()
-            require(length in 0..(buffer.remaining() - 8)) { "Invalid PNG chunk length" }
-            val typeBytes = ByteArray(4).also { buffer.get(it) }
-            val data = ByteArray(length).also { buffer.get(it) }
-            val type = typeBytes.decodeToString()
-            val crc = CRC32().apply {
-                update(typeBytes)
-                update(data)
-            }
-            require(crc.value.toInt() == buffer.getInt()) { "Invalid $type CRC" }
-            require(width != 0 || type == "IHDR") { "PNG must start with IHDR" }
-            when (type) {
-                "IHDR" -> {
-                    require(width == 0 && length == 13) { "Invalid IHDR" }
-                    val header = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
-                    width = header.getInt()
-                    height = header.getInt()
-                    require(width > 0 && height > 0) { "Invalid PNG dimensions" }
-                    require(header.get().toInt() == 8 && header.get().toInt() == 6) { "Expected 8-bit RGBA PNG" }
-                    repeat(3) {
-                        require(header.get().toInt() == 0) { "Unsupported PNG compression, filter, or interlace method" }
-                    }
-                }
-                "IDAT" -> compressed.write(data)
-                "IEND" -> {
-                    require(length == 0 && !buffer.hasRemaining()) { "Invalid IEND" }
-                    break
-                }
-            }
-        }
-
-        val rowSize = width * 4L + 1
-        require(rowSize <= Int.MAX_VALUE / height) { "PNG scanlines are too large" }
-        val stride = rowSize.toInt()
-        val scanlines = ByteArray(stride * height)
-        val inflater = Inflater()
-        try {
-            inflater.setInput(compressed.toByteArray())
-            var offset = 0
-            while (offset < scanlines.size && !inflater.finished()) {
-                val count = inflater.inflate(scanlines, offset, scanlines.size - offset)
-                require(count > 0) { "Incomplete PNG image data" }
-                offset += count
-            }
-            require(offset == scanlines.size && inflater.inflate(ByteArray(1)) == 0 &&
-                inflater.finished() && inflater.remaining == 0) { "Invalid PNG image data length" }
-        } finally {
-            inflater.end()
-        }
-
-        val rgba = ByteArray((stride - 1) * height)
-        for (y in 0 until height) {
-            val start = y * stride
-            require(scanlines[start].toInt() == 0) { "Unsupported PNG scanline filter" }
-            scanlines.copyInto(rgba, y * (stride - 1), start + 1, start + stride)
-        }
-        return DecodedPng(width, height, rgba)
-    }
-
-    private class DecodedPng(val width: Int, val height: Int, val rgba: ByteArray) {
-        fun getRGB(x: Int, y: Int): Int {
-            val offset = (y * width + x) * 4
-            val r = rgba[offset].toInt() and 0xff
-            val g = rgba[offset + 1].toInt() and 0xff
-            val b = rgba[offset + 2].toInt() and 0xff
-            val a = rgba[offset + 3].toInt() and 0xff
-            return (a shl 24) or (r shl 16) or (g shl 8) or b
-        }
-    }
 
     private class ProtoMessage(input: ByteArray) {
         private val integers = mutableMapOf<Int, MutableList<Long>>()

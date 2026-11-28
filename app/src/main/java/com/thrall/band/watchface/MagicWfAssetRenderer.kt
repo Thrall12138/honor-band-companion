@@ -7,8 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -22,7 +20,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 data class RenderedProjectFiles(val compiledAssets: MagicWfCompiledAssets, val previewPath: String)
@@ -76,7 +73,7 @@ class WatchFaceAssetStore(private val context: Context) {
                     }
                 }
             }
-            if (loadTypeface(stage) == null) throw IOException("Invalid font")
+            if (loadWatchFaceTypeface(stage) == null) throw IOException("Invalid font")
         }
     }
 
@@ -105,66 +102,52 @@ class WatchFaceAssetStore(private val context: Context) {
 }
 
 class MagicWfAssetRenderer(private val context: Context, private val assetStore: WatchFaceAssetStore) {
+    private val roundedTypeface by lazy { roundedWatchFaceTypeface(context.assets) }
+
     suspend fun render(spec: MagicWfProjectSpec): RenderedProjectFiles = withContext(Dispatchers.Default) {
         val w = spec.widthPx.coerceAtLeast(1)
         val h = spec.heightPx.coerceAtLeast(1)
         val bitmaps = mutableListOf<Bitmap>()
         try {
             val bg = (readProjectImage(spec.bgImagePath, w, h, false)
-                ?: renderBackdrop(w, h, spec.backdropPreset)).also(bitmaps::add)
+                ?: renderBackdrop(w, h)).also(bitmaps::add)
             val radius = spec.blurRadius.coerceIn(0, 25)
             if (radius > 0) blurBackground(bg, radius)
 
-            val glyphPaint = buildGlyphPaint(spec)
-            val glyphs = "0123456789:".map { char ->
-                val text = char.toString()
-                val advance = glyphPaint.measureText(text)
-                val bounds = Rect().also { glyphPaint.getTextBounds(text, 0, text.length, it) }
-                Glyph(text, advance, bounds)
-            }
-            val padding = if (spec.showShadow) 6 else 1
-            val digitWidth = ceil(glyphs.take(10).maxOf { it.requiredWidth }).toInt() + padding * 2
-            val colonWidth = ceil(glyphs.last().requiredWidth).toInt() + padding * 2
-            val top = glyphs.minOf { it.bounds.top }
-            val height = (glyphs.maxOf { it.bounds.bottom } - top).coerceAtLeast(1) + padding * 2
-            val baseline = (padding - top).toFloat()
-            val glyphBitmaps = glyphs.mapIndexed { index, glyph ->
-                val width = if (index == 10) colonWidth else digitWidth
-                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+            val clock = WatchFaceClockRenderer(spec, context.assets)
+            val glyphBitmaps = List(11) { index ->
+                Bitmap.createBitmap(clock.glyphWidth(index), clock.height, Bitmap.Config.ARGB_8888).also {
                     bitmaps.add(it)
-                    Canvas(it).drawText(glyph.text, (width - glyph.advance) / 2f, baseline, glyphPaint)
+                    clock.drawGlyph(Canvas(it), index)
                 }
             }
 
-            val clockX = previewClockX(spec, digitWidth * 4 + colonWidth).roundToInt().toFloat()
-            val clockY = previewClockY(spec, height).roundToInt().toFloat()
-            val importedForeground = spec.foregroundImagePath?.let(::File)?.isFile == true
             val fg = readProjectImage(spec.foregroundImagePath, w, h, true)?.let { bitmap ->
                 bitmaps.add(bitmap)
                 bitmap.takeIf { it.hasVisiblePixels() }
-            } ?: if (spec.useSyntheticDepthMask || (spec.depthEnabled && !importedForeground)) {
-                renderForegroundArch(w, h, clockX + digitWidth * 2.5f + colonWidth, clockY + height * 0.64f)
-                    .also(bitmaps::add)
-            } else {
-                null
             }
+            val widgets = WatchFaceWidgetRenderer(spec, roundedTypeface)
 
             val preview = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also(bitmaps::add)
             val canvas = Canvas(preview)
             canvas.drawBitmap(bg, 0f, 0f, null)
             if (fg != null && !spec.depthEnabled) canvas.drawBitmap(fg, 0f, 0f, null)
-            var x = clockX
-            for (char in "10:08") {
-                val bitmap = glyphBitmaps[if (char == ':') 10 else char - '0']
-                canvas.drawBitmap(bitmap, x, clockY, null)
-                x += bitmap.width
-            }
+            clock.drawPreview(canvas, spec)
+            widgets.drawPreview(canvas, spec)
             if (fg != null && spec.depthEnabled) canvas.drawBitmap(fg, 0f, 0f, null)
 
             val previewPng = preview.pngBytes()
+            val previewScale = minOf(1f, 152f / w, 256f / h)
+            val thumbnail = Bitmap.createScaledBitmap(
+                preview, (w * previewScale).roundToInt().coerceAtLeast(1),
+                (h * previewScale).roundToInt().coerceAtLeast(1), true
+            )
+            if (thumbnail !== preview) bitmaps.add(thumbnail)
             val assets = MagicWfCompiledAssets(
-                spec, previewPng, bg.pngBytes(), fg?.pngBytes(),
-                glyphBitmaps.take(10).map { it.pngBytes() }, glyphBitmaps.last().pngBytes()
+                spec, thumbnail.asMagicWfBitmap(), bg.asMagicWfBitmap(), fg?.asMagicWfBitmap(),
+                glyphBitmaps.take(10).map { it.asMagicWfBitmap() }, glyphBitmaps.last().asMagicWfBitmap(),
+                editorScreenWidthPx = context.resources.displayMetrics.widthPixels,
+                widgets = widgets.renderAssets()
             )
             val previewPath = withContext(Dispatchers.IO) { assetStore.savePreviewPng(spec.projectId, previewPng) }
             RenderedProjectFiles(assets, previewPath)
@@ -173,36 +156,14 @@ class MagicWfAssetRenderer(private val context: Context, private val assetStore:
         }
     }
 
-    private fun buildGlyphPaint(spec: MagicWfProjectSpec): Paint {
-        val custom = spec.customFontPath?.let(::File)?.let(::loadTypeface)
-        val font = custom ?: when (spec.fontStyle) {
-            WatchFaceFontStyle.ROUND_SANS -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            WatchFaceFontStyle.SERIF_EDITORIAL -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            WatchFaceFontStyle.MONO_TECH -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            WatchFaceFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
-        }
-        val maxSize = (spec.timeRect.height * 0.92f).coerceAtLeast(28f)
-        return Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = font
-            textSize = spec.fontScaleSp.coerceIn(22f, maxSize)
-            color = spec.fontColorArgb
-            if (spec.showShadow) setShadowLayer(3f, 0f, 2f, 0xb3000000.toInt())
-        }
-    }
-
-    private data class Glyph(val text: String, val advance: Float, val bounds: Rect) {
-        val requiredWidth: Float
-            get() = maxOf(advance, advance - bounds.left * 2f, bounds.right * 2f - advance)
-    }
-
     private fun readProjectImage(path: String?, w: Int, h: Int, preserveAlpha: Boolean): Bitmap? =
         importOrNull {
             val file = path?.let(::File)?.takeIf { it.isFile } ?: return@importOrNull null
             decodeCropped(w, h, preserveAlpha) { file.inputStream() }
         }
 
-    private fun renderBackdrop(w: Int, h: Int, preset: BackdropPreset): Bitmap {
-        val (top, bottom) = preset.gradientColors()
+    private fun renderBackdrop(w: Int, h: Int): Bitmap {
+        val (top, bottom) = defaultWatchFaceGradient
         return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
             setHasAlpha(false)
             val canvas = Canvas(this)
@@ -220,27 +181,6 @@ class MagicWfAssetRenderer(private val context: Context, private val assetStore:
         }
     }
 
-    private fun renderForegroundArch(w: Int, h: Int, peakX: Float, peakY: Float): Bitmap =
-        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-            val canvas = Canvas(this)
-            val center = peakX.coerceIn(0f, (w - 1).toFloat())
-            val crest = peakY.coerceIn(0f, (h - 1).toFloat())
-            val halfWidth = (w * 0.42f).coerceAtLeast(1f)
-            val edge = Path().apply {
-                moveTo(center - halfWidth, h.toFloat())
-                quadTo(center - halfWidth * 0.45f, crest, center, crest)
-                quadTo(center + halfWidth * 0.45f, crest, center + halfWidth, h.toFloat())
-            }
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(0f, crest, 0f, h.toFloat(), 0xeb1e776e.toInt(), 0xf0182634.toInt(), Shader.TileMode.CLAMP)
-            }
-            canvas.drawPath(Path(edge).apply { close() }, paint)
-            paint.shader = null
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2f
-            paint.color = 0xf583e6c6.toInt()
-            canvas.drawPath(edge, paint)
-        }
 }
 
 private inline fun <T> importOrNull(block: () -> T?): T? = try {
@@ -253,7 +193,7 @@ private inline fun <T> importOrNull(block: () -> T?): T? = try {
     null
 }
 
-private fun loadTypeface(file: File): Typeface? = try {
+internal fun loadWatchFaceTypeface(file: File): Typeface? = try {
     if (!file.isFile) null else Typeface.createFromFile(file).takeIf { typeface ->
         Paint().apply { this.typeface = typeface }.measureText("0123456789:") > 0f
     }
@@ -308,6 +248,12 @@ private fun Bitmap.writePng(output: OutputStream) {
 private fun Bitmap.pngBytes(): ByteArray = ByteArrayOutputStream().use {
     writePng(it)
     it.toByteArray()
+}
+
+private fun Bitmap.asMagicWfBitmap(): MagicWfBitmap {
+    val argb = IntArray(width * height)
+    getPixels(argb, 0, width, 0, 0, width, height)
+    return MagicWfBitmap(width, height, argb)
 }
 
 private fun blurBackground(bitmap: Bitmap, radius: Int) {

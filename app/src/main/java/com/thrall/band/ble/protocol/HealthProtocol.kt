@@ -2,6 +2,8 @@ package com.thrall.band.ble.protocol
 
 import com.thrall.band.ble.TlvCodec
 import com.thrall.band.ble.TlvCursor
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class DailyMotionParsed(
     val totalCalories: Int,
@@ -69,6 +71,48 @@ data class HrvFrameParsed(val index: Int, val entries: List<HrvSampleParsed>)
 
 data class IntensityStateParsed(val startEpochSec: Long, val endEpochSec: Long, val motionType: Int)
 
+data class ActivityRemindParsed(
+    val enabled: Boolean,
+    val intervalMinutes: Int,
+    val startTime: Int,
+    val endTime: Int,
+    val weekdayMask: Int
+)
+
+data class HeartRateSwitchParsed(
+    val raiseRemind: Boolean,
+    val raiseValue: Int,
+    val downRemind: Boolean,
+    val downValue: Int,
+    val continuousMeasure: Boolean,
+    val autoMeasure: Boolean
+)
+
+data class Spo2SwitchParsed(val periodicSpo2: Boolean, val downRemind: Boolean, val downValue: Int)
+
+data class SleepSwitchParsed(val sleepMonitoring: Boolean)
+
+object SleepScoreEstimator {
+    fun resolveDisplayScore(
+        firmwareScore: Int,
+        deepMinutes: Int,
+        lightMinutes: Int,
+        remMinutes: Int,
+        awakeMinutes: Int
+    ): Pair<Int, Boolean> {
+        if (firmwareScore > 0) return firmwareScore.coerceIn(1, 100) to false
+        val totalSleep = deepMinutes.coerceAtLeast(0) + lightMinutes.coerceAtLeast(0) + remMinutes.coerceAtLeast(0)
+        if (totalSleep < 30) return 0 to false
+
+        val duration = (totalSleep / 450.0).coerceIn(0.0, 1.0) * 45.0
+        val deep = (1.0 - abs(deepMinutes.toDouble() / totalSleep - 0.22) / 0.22).coerceIn(0.0, 1.0) * 25.0
+        val rem = (1.0 - abs(remMinutes.toDouble() / totalSleep - 0.20) / 0.20).coerceIn(0.0, 1.0) * 15.0
+        val continuity = (totalSleep.toDouble() / (totalSleep + awakeMinutes.coerceAtLeast(0)))
+            .coerceIn(0.0, 1.0) * 15.0
+        return (duration + deep + rem + continuity).roundToInt().coerceIn(40, 98) to true
+    }
+}
+
 object FirmwareCapabilityGate {
     // These command keys returned status 100003 on Milan-B39C 20.1.0.48.
     val unsupportedCommandKeys: Set<Int> = setOf(0x2001, 0x200B, 0x200E, 0x020C, 0x2714)
@@ -87,6 +131,24 @@ object HealthProtocol {
     const val CMD_MOTION_FRAME = 0x0B
     const val CMD_SCI_SLEEP_COUNT = 0x2B
     const val CMD_SCI_SLEEP_FRAME = 0x2C
+
+    fun buildSetMotionGoalRequest(
+        stepGoal: Int,
+        calorieGoal: Int,
+        distanceMeters: Int = stepGoal * 7 / 10,
+        activeMinutes: Int = 30
+    ): ByteArray = TlvCodec.buildMessage(SVC_FITNESS, 0x01) {
+        putContainer(0x81) {
+            putContainer(0x82) {
+                putByte(0x03, 1)
+                putByte(0x04, 1)
+                putU32BE(0x05, stepGoal.toLong())
+                putU32BE(0x06, calorieGoal.toLong())
+                putU32BE(0x07, distanceMeters.toLong())
+                putU16BE(0x08, activeMinutes)
+            }
+        }
+    }
 
     fun buildDailySummaryRequest(): ByteArray = TlvCodec.buildMessage(SVC_FITNESS, CMD_DAILY_SUMMARY) {
         putEmpty(0x01)
@@ -462,6 +524,17 @@ object HealthProtocol {
 
     fun buildGetActivityRemindRequest(): ByteArray = buildEmptyQuery(SVC_FITNESS, 0x06)
 
+    fun parseActivityRemind(body: ByteArray): ActivityRemindParsed? {
+        val fields = readSwitchFields(body, 0x02, 1, 1, 2, 2, 1) ?: return null
+        return ActivityRemindParsed(
+            enabled = fields[0] != 0,
+            intervalMinutes = fields[1],
+            startTime = fields[2],
+            endTime = fields[3],
+            weekdayMask = fields[4]
+        )
+    }
+
     fun buildSetActivityRemindRequest(
         enabled: Boolean,
         intervalMinutes: Int = 60,
@@ -480,11 +553,60 @@ object HealthProtocol {
 
     fun buildGetHeartRateSwitchStatusRequest(): ByteArray = buildEmptyQuery(SVC_FITNESS, 0x2F)
 
+    fun parseHeartRateSwitchStatus(body: ByteArray): HeartRateSwitchParsed? {
+        val fields = readSwitchFields(body, 0x02, 1, 1, 1, 1, 1, 1) ?: return null
+        return HeartRateSwitchParsed(
+            raiseRemind = fields[0] != 0,
+            raiseValue = fields[1],
+            downRemind = fields[2] != 0,
+            downValue = fields[3],
+            continuousMeasure = fields[4] != 0,
+            autoMeasure = fields[5] != 0
+        )
+    }
+
+    fun buildSetContinuousHeartRateRequest(enabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(SVC_FITNESS, 0x1C) { putByte(0x01, if (enabled) 1 else 0) }
+
+    fun buildSetAutoHeartRateRequest(enabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(SVC_FITNESS, 0x17) { putByte(0x01, if (enabled) 1 else 0) }
+
     fun buildGetSpo2SwitchStatusRequest(): ByteArray = buildEmptyQuery(SVC_FITNESS, 0x30)
+
+    fun parseSpo2SwitchStatus(body: ByteArray): Spo2SwitchParsed? {
+        val fields = readSwitchFields(body, 0x02, 1, 1, 1) ?: return null
+        return Spo2SwitchParsed(
+            periodicSpo2 = fields[0] != 0,
+            downRemind = fields[1] != 0,
+            downValue = fields[2]
+        )
+    }
+
+    fun buildSetContinuousBloodOxygenRequest(enabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(SVC_FITNESS, 0x24) { putByte(0x01, if (enabled) 1 else 0) }
 
     fun buildGetSleepSwitchStatusRequest(): ByteArray = buildEmptyQuery(SVC_FITNESS, 0x31)
 
+    fun parseSleepSwitchStatus(body: ByteArray): SleepSwitchParsed? =
+        readSwitchFields(body, 0x02, 1)?.let { SleepSwitchParsed(sleepMonitoring = it[0] != 0) }
+
+    fun buildSetSciSleepRequest(enabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(SVC_FITNESS, 0x16) { putByte(0x01, if (enabled) 1 else 0) }
+
     fun buildGetStressSwitchStatusRequest(): ByteArray = buildEmptyQuery(SVC_FITNESS, 0x32)
+
+    fun parseStressSwitchStatus(body: ByteArray): Boolean? =
+        readSwitchFields(body, 0x02, 1)?.let { it[0] == 1 }
+
+    fun buildSetAutoStressRequest(enabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(0x20, 0x09) { putByte(0x01, if (enabled) 1 else 0) }
+
+    fun buildHeartRateAlertRequest(high: Boolean, limit: Int): ByteArray =
+        TlvCodec.buildMessage(SVC_FITNESS, if (high) 0x1D else 0x22) {
+            require(limit in 0..255)
+            putByte(0x01, if (limit > 0) 1 else 0)
+            putByte(0x02, limit)
+        }
 
     fun buildSleepModeDataSyncRequest(): ByteArray = buildEmptyQuery(SVC_FITNESS, 0x35)
 
@@ -492,8 +614,30 @@ object HealthProtocol {
 
     fun buildQueryHrvDetectionSwitchStatusRequest(): ByteArray = buildEmptyQuery(SVC_FITNESS, 0x3F)
 
+    fun parseHrvDetectionSwitchStatus(body: ByteArray): Boolean? =
+        readSwitchFields(body, 0x01, 1)?.let { it[0] != 0 }
+
     fun buildSetHrvDetectionSwitchStatusRequest(enabled: Boolean): ByteArray =
         TlvCodec.buildMessage(SVC_FITNESS, 0x40) { putByte(0x01, if (enabled) 1 else 0) }
 
     fun buildGetHeartStudyInfoRequest(): ByteArray = buildEmptyQuery(SVC_RRI, 0x13)
+
+    private fun readSwitchFields(body: ByteArray, firstTag: Int, vararg fieldLengths: Int): IntArray? {
+        val root = TlvCursor(body)
+        var container: TlvCursor? = null
+        while (root.next()) {
+            if (root.tag == 0x81 && container == null) container = root.children()
+        }
+        if (!root.valid) return null
+
+        val cursor = container ?: TlvCursor(body)
+        val fields = IntArray(fieldLengths.size) { -1 }
+        while (cursor.next()) {
+            val index = cursor.tag - firstTag
+            if (index in fieldLengths.indices && cursor.len == fieldLengths[index]) {
+                fields[index] = cursor.asInt()
+            }
+        }
+        return fields.takeIf { cursor.valid && it.all { value -> value >= 0 } }
+    }
 }

@@ -1,7 +1,8 @@
 package com.thrall.band.ui
 
-import android.content.Intent
-import android.provider.Settings
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,17 +23,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccessTime
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.PhonelinkRing
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,15 +39,18 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,155 +58,226 @@ import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.data.DeviceMetadataUiState
-import com.thrall.band.ui.theme.HealthBlue
 import com.thrall.band.ui.theme.HealthGreen
 import com.thrall.band.ui.theme.HealthTeal
 import kotlin.math.roundToInt
 
 @Composable
-fun DeviceSettingsTab(
+internal fun DeviceSettingsTab(
+    page: DevicePage?,
+    onNavigate: (DevicePage) -> Unit,
     connectionState: ConnectionState,
     metadata: DeviceMetadataUiState,
     lastTestNotifId: Int?,
-    onSyncTime: () -> Unit,
-    onFindBand: (Boolean) -> Unit,
-    onTogglePaused: (Boolean) -> Unit,
-    onUpdateGoals: (Int, Int, Int) -> Unit,
-    onRefreshSwitches: () -> Unit,
-    onToggleAutoLight: (Boolean) -> Unit,
-    onSetTimeDisplay: (Int, Boolean) -> Unit,
-    onUpdateNotifPrefs: (Boolean, Boolean, Boolean, Set<String>) -> Unit,
-    onToggleMusicBridge: (Boolean) -> Unit,
-    onSendTestNotif: () -> Unit,
-    onRecallTestNotif: () -> Unit,
-    onPushWeather: (WeatherDraft) -> Unit,
-    onPushMusic: () -> Unit,
-    onClearMusic: () -> Unit
+    isSyncing: Boolean,
+    viewModel: MainViewModel
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        DeviceToolCard("设备状态与离线安全") {
-            Text(metadata.model, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(
-                "固件 ${metadata.firmwareVersion} · 协议 ${metadata.protocolVersion}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(connectionLabel(connectionState), style = MaterialTheme.typography.bodyMedium)
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = HealthGreen.copy(alpha = 0.12f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.Security, contentDescription = null, tint = HealthGreen, modifier = Modifier.size(16.dp))
-                    Text("零网络权限 · 仅本地直连", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            OutlinedButton(onClick = onRefreshSwitches, enabled = !metadata.isPaused) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("刷新开关状态")
-            }
-        }
-
-        HardwareDisplayCard(metadata, onFindBand, onSyncTime, onToggleAutoLight, onSetTimeDisplay)
-        NotificationToolsCard(metadata, lastTestNotifId, onUpdateNotifPrefs, onSendTestNotif, onRecallTestNotif)
-        WeatherToolsCard(metadata, onPushWeather)
-
-        DeviceToolCard("媒体播放同步与控制") {
-            ToolSwitch(
-                label = "启用手环音乐联动（切歌 / 音量）",
-                checked = metadata.musicBridgeEnabled,
-                onCheckedChange = onToggleMusicBridge
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
-                    onClick = onPushMusic,
-                    enabled = !metadata.isPaused,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text("同步音乐状态")
-                }
-                OutlinedButton(
-                    onClick = onClearMusic,
-                    enabled = !metadata.isPaused,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text("清空音乐状态")
-                }
-            }
-        }
-
-        // Yield Switch
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    val enabled = !metadata.isPaused
+    key(page) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("连接模式与原厂礼让", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("暂停蓝牙接管（礼让荣耀运动健康）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = "开启后立即释放独立 GATT 链路，方便切回原厂 App 同步或安装表盘。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            when (page) {
+                null -> {
+                    DeviceConnectionCard(connectionState, metadata, isSyncing, viewModel::syncNow)
+                    DeviceMenuList(onNavigate)
+                }
+                DevicePage.HEALTH -> {
+                    LaunchedEffect(enabled) { if (enabled) viewModel.refreshHardwareSwitches() }
+                    SettingsPanel {
+                        SettingToggle("科学睡眠", metadata.sciSleepEnabled, enabled, onChange = viewModel::setSciSleep)
+                        SettingDivider()
+                        SettingToggle("久坐提醒", metadata.activityRemindEnabled, enabled, "久坐 1 小时提醒", viewModel::setActivityRemind)
+                        SettingDivider()
+                        SettingLink("血氧自动检测", metadata.periodicSpo2Enabled.settingStatus()) { onNavigate(DevicePage.OXYGEN) }
+                        SettingDivider()
+                        SettingToggle("压力自动检测", metadata.stressMonitoring, enabled, onChange = viewModel::setStressMonitoring)
+                        SettingDivider()
+                        SettingLink("连续测量心率", metadata.heartMonitoring.settingStatus()) { onNavigate(DevicePage.HEART) }
                     }
-                    Switch(
-                        checked = metadata.isPaused,
-                        onCheckedChange = onTogglePaused
+                }
+                DevicePage.OXYGEN -> SettingsPanel {
+                    SettingToggle("血氧自动检测", metadata.periodicSpo2Enabled, enabled,
+                        onChange = viewModel::setContinuousBloodOxygen)
+                }
+                DevicePage.HEART -> HeartRateSettings(metadata, viewModel)
+                DevicePage.SETTINGS -> {
+                    LaunchedEffect(enabled) { if (enabled) viewModel.refreshHardwareSwitches() }
+                    SettingsPanel {
+                        SettingToggle("蓝牙断开提醒", metadata.disconnectReminder, enabled, onChange = viewModel::setDisconnectReminder)
+                        SettingDivider()
+                        SettingToggle("抬腕亮屏", metadata.screenAutoLight, enabled, onChange = viewModel::setScreenAutoLight)
+                        SettingDivider()
+                        SettingLink("应用管理") { onNavigate(DevicePage.APPS) }
+                    }
+                }
+                DevicePage.APPS -> SettingsPanel {
+                    SettingToggle("手环日程", metadata.scheduleEnabled, enabled, "管理穿戴设备上的日程开关", viewModel::setScheduleEnabled)
+                }
+                DevicePage.NOTIFICATIONS -> NotificationSettings(metadata, viewModel)
+                DevicePage.WEATHER -> {
+                    SettingsPanel {
+                        SettingToggle("天气推送", metadata.weatherPushEnabled, subtitle = "使用最近手动推送的天气", onChange = viewModel::setWeatherPushEnabled)
+                        SettingDivider()
+                        SettingsLabel("气温单位")
+                        SettingChoice("°C", !metadata.weatherFahrenheit, enabled && metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(false) }
+                        SettingChoice("°F", metadata.weatherFahrenheit, enabled && metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(true) }
+                        SettingDivider()
+                        SettingLink("填写并推送天气", enabled = metadata.weatherPushEnabled) { onNavigate(DevicePage.WEATHER_ENTRY) }
+                    }
+                }
+                DevicePage.WEATHER_ENTRY -> WeatherToolsCard(metadata, viewModel::pushWeather)
+                DevicePage.MUSIC -> SettingsPanel {
+                    SettingToggle("手环控制手机音乐", metadata.musicBridgeEnabled, onChange = viewModel::setMusicBridgeEnabled)
+                    if (metadata.musicBridgeEnabled) {
+                        SystemNotificationAccess()
+                    }
+                }
+                DevicePage.ALARMS -> DeviceAlarmSettings(viewModel, enabled)
+                DevicePage.FIND -> SettingsPanel {
+                    SettingLink("让手环响铃", enabled = enabled) { viewModel.findBand(true) }
+                    SettingDivider()
+                    SettingLink("停止手环响铃", enabled = enabled) { viewModel.findBand(false) }
+                }
+                DevicePage.MORE -> {
+                    SettingsPanel {
+                        SettingToggle("暂停蓝牙接管", metadata.isPaused, subtitle = "释放与手环的连接，供其他应用使用", onChange = viewModel::setPaused)
+                        SettingDivider()
+                        SettingToggle("HRV 自动检测", metadata.hrvAutoDetectEnabled, enabled, onChange = viewModel::setHrvAutoDetect)
+                        SettingDivider()
+                        SettingToggle("手环勿扰模式", metadata.dndEnabled, enabled, onChange = viewModel::setDoNotDisturb)
+                    }
+                    HardwareDisplayCard(metadata, viewModel::syncTime, viewModel::setTimeDisplayFormat)
+                    DailyRingGoalsCard(metadata, viewModel::updateGoals, viewModel::syncGoalsToBand)
+                    OfflineBackupCard(viewModel::exportHealthBackupJson, viewModel::exportDailySummaryCsv)
+                    DeviceToolCard("连接工具") {
+                        SettingToggle("通知振动", metadata.notifVibrate) { vibrate ->
+                            viewModel.updateNotificationPrefs(metadata.notifForwardEnabled, vibrate,
+                                metadata.notifAllowAllApps, metadata.notifAllowedPackages)
+                        }
+                        SettingToggle("转发全部应用的通知", metadata.notifAllowAllApps) { all ->
+                            viewModel.updateNotificationPrefs(metadata.notifForwardEnabled, metadata.notifVibrate,
+                                all, metadata.notifAllowedPackages)
+                        }
+                        TextButton(onClick = viewModel::refreshHardwareSwitches, enabled = enabled) { Text("刷新手环开关状态") }
+                        TextButton(onClick = viewModel::sendTestNotification, enabled = enabled) { Text("发送测试通知") }
+                        TextButton(onClick = viewModel::recallLastTestNotification, enabled = enabled && lastTestNotifId != null) {
+                            Text("撤回测试通知")
+                        }
+                        TextButton(onClick = viewModel::pushCurrentOrDemoMusic, enabled = enabled) { Text("同步音乐状态") }
+                        TextButton(onClick = viewModel::clearBandMusic, enabled = enabled) { Text("清空音乐状态") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceConnectionCard(
+    state: ConnectionState,
+    metadata: DeviceMetadataUiState,
+    isSyncing: Boolean,
+    onSync: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.BluetoothConnected,
+                    contentDescription = null,
+                    tint = if (state == ConnectionState.READY) HealthGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(metadata.model, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        connectionLabel(state) + (metadata.batteryPercent?.let { " · 电量 $it%" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                FilledTonalButton(onClick = onSync, enabled = !isSyncing && !metadata.isPaused) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isSyncing) "同步中" else "同步")
+                }
             }
+            if (isSyncing) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+    }
+}
 
-        // Daily Ring Goals
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+private fun connectionLabel(state: ConnectionState): String = when (state) {
+    ConnectionState.READY -> "手环已连接"
+    ConnectionState.CONNECTING -> "正在建立蓝牙连接"
+    ConnectionState.NEGOTIATING -> "正在链路协商"
+    ConnectionState.PAUSED -> "已暂停蓝牙接管"
+    ConnectionState.PERMISSION_REQUIRED -> "缺少蓝牙连接权限"
+    ConnectionState.BAND_NOT_FOUND -> "未发现已配对的手环"
+    ConnectionState.DISCONNECTED -> "待连接"
+}
+
+@Composable
+private fun DailyRingGoalsCard(
+    metadata: DeviceMetadataUiState,
+    onSaveGoals: (Int, Int, Int) -> Unit,
+    onSyncGoalsToBand: (Int, Int, Int) -> Unit
+) {
+    var stepGoal by rememberSaveable(metadata.stepGoal) { mutableIntStateOf(metadata.stepGoal) }
+    var calorieGoal by rememberSaveable(metadata.calorieGoal) { mutableIntStateOf(metadata.calorieGoal) }
+
+    DeviceToolCard("每日活动圆环目标") {
+        Text("每日步数目标：$stepGoal 步", style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = stepGoal.toFloat(),
+            onValueChange = { stepGoal = (it / 500f).roundToInt() * 500 },
+            valueRange = 2000f..20000f
+        )
+
+        Text("每日热量目标：$calorieGoal 千卡", style = MaterialTheme.typography.bodySmall, color = HealthTeal)
+        Slider(
+            value = calorieGoal.toFloat(),
+            onValueChange = { calorieGoal = (it / 50f).roundToInt() * 50 },
+            valueRange = 150f..1200f
+        )
+
+        OutlinedButton(onClick = { onSaveGoals(stepGoal, calorieGoal, metadata.activeMinutesGoal) }) {
+            Text("保存本地目标")
+        }
+        FilledTonalButton(
+            onClick = { onSyncGoalsToBand(stepGoal, calorieGoal, 30) },
+            enabled = !metadata.isPaused
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("每日活动圆环目标", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
+            Text("同步目标到手环（07 01）")
+        }
+    }
+}
 
-                Text("每日步数目标：${metadata.stepGoal} 步", style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = metadata.stepGoal.toFloat(),
-                    onValueChange = {
-                        val rounded = (it / 500f).roundToInt() * 500
-                        onUpdateGoals(rounded, metadata.calorieGoal, metadata.activeMinutesGoal)
-                    },
-                    valueRange = 2000f..20000f
-                )
+@Composable
+private fun OfflineBackupCard(onExportJson: (Uri) -> Unit, onExportCsv: (Uri) -> Unit) {
+    val jsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) onExportJson(uri)
+    }
+    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) onExportCsv(uri)
+    }
 
-                Text("每日热量目标：${metadata.calorieGoal} 千卡", style = MaterialTheme.typography.bodySmall, color = HealthTeal)
-                Slider(
-                    value = metadata.calorieGoal.toFloat(),
-                    onValueChange = {
-                        val rounded = (it / 50f).roundToInt() * 50
-                        onUpdateGoals(metadata.stepGoal, rounded, metadata.activeMinutesGoal)
-                    },
-                    valueRange = 150f..1200f
-                )
-            }
+    DeviceToolCard("纯离线数据备份（零网络）") {
+        OutlinedButton(onClick = { jsonLauncher.launch("huan-health-backup.json") }) {
+            Text("导出完整 JSON 备份")
+        }
+        OutlinedButton(onClick = { csvLauncher.launch("huan-daily-summary.csv") }) {
+            Text("导出每日汇总 CSV")
         }
     }
 }
@@ -251,36 +324,12 @@ private fun ToolSwitch(
 @Composable
 private fun HardwareDisplayCard(
     metadata: DeviceMetadataUiState,
-    onFindBand: (Boolean) -> Unit,
     onSyncTime: () -> Unit,
-    onToggleAutoLight: (Boolean) -> Unit,
     onSetTimeDisplay: (Int, Boolean) -> Unit
 ) {
     val enabled = !metadata.isPaused
     DeviceToolCard("硬件控制与显示偏好") {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { onFindBand(true) },
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Rounded.PhonelinkRing, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("查找手环")
-            }
-            FilledTonalButton(
-                onClick = onSyncTime,
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Rounded.AccessTime, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("校准时间")
-            }
-        }
-        ToolSwitch("抬腕亮屏", metadata.screenAutoLight, onToggleAutoLight, enabled)
+        FilledTonalButton(onClick = onSyncTime, enabled = enabled) { Text("校准时间") }
         Column {
             Text("时间格式", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -314,96 +363,6 @@ private fun HardwareDisplayCard(
     }
 }
 
-private val curatedNotificationApps = listOf(
-    "微信" to setOf("com.tencent.mm"),
-    "QQ" to setOf("com.tencent.mobileqq"),
-    "短信" to setOf("com.android.mms", "com.hihonor.mms"),
-    "钉钉" to setOf("com.alibaba.android.rimet"),
-    "飞书" to setOf("com.ss.android.lark"),
-    "支付宝" to setOf("com.eg.android.AlipayGphone")
-)
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun NotificationToolsCard(
-    metadata: DeviceMetadataUiState,
-    lastTestNotifId: Int?,
-    onUpdateNotifPrefs: (Boolean, Boolean, Boolean, Set<String>) -> Unit,
-    onSendTestNotif: () -> Unit,
-    onRecallTestNotif: () -> Unit
-) {
-    val context = LocalContext.current
-    fun updatePrefs(
-        enabled: Boolean = metadata.notifForwardEnabled,
-        vibrate: Boolean = metadata.notifVibrate,
-        allowAllApps: Boolean = metadata.notifAllowAllApps,
-        allowedPackages: Set<String> = metadata.notifAllowedPackages
-    ) {
-        onUpdateNotifPrefs(enabled, vibrate, allowAllApps, allowedPackages)
-    }
-
-    DeviceToolCard("系统通知转发与过滤") {
-        ToolSwitch("开启通知转发到表盘", metadata.notifForwardEnabled, { updatePrefs(enabled = it) })
-        ToolSwitch("手环震动提醒", metadata.notifVibrate, { updatePrefs(vibrate = it) })
-        Column {
-            Text("通知来源", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !metadata.notifAllowAllApps,
-                    onClick = { updatePrefs(allowAllApps = false) },
-                    label = { Text("精选常用应用") }
-                )
-                FilterChip(
-                    selected = metadata.notifAllowAllApps,
-                    onClick = { updatePrefs(allowAllApps = true) },
-                    label = { Text("全部应用通知") }
-                )
-            }
-            if (!metadata.notifAllowAllApps) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    curatedNotificationApps.forEach { (label, packages) ->
-                        val allowed = metadata.notifAllowedPackages
-                        val selected = packages.any { it in allowed }
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                updatePrefs(allowedPackages = if (selected) allowed - packages else allowed + packages)
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = onSendTestNotif,
-                enabled = !metadata.isPaused,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text("发测试通知")
-            }
-            OutlinedButton(
-                onClick = onRecallTestNotif,
-                enabled = lastTestNotifId != null && !metadata.isPaused,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text("撤回测试通知")
-            }
-        }
-        FilledTonalButton(
-            onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = HealthBlue)
-            Spacer(Modifier.width(8.dp))
-            Text("开启系统通知监听保活（通知转发与媒体前置权限）")
-        }
-    }
-}
-
 private val weatherPhenomena = listOf(
     0 to "晴", 1 to "多云", 2 to "阴", 7 to "小雨",
     8 to "中雨", 4 to "雷阵雨", 14 to "小雪", 53 to "霾"
@@ -417,7 +376,6 @@ private fun WeatherToolsCard(metadata: DeviceMetadataUiState, onPushWeather: (We
     var current by remember(metadata.weatherCurC) { mutableStateOf(metadata.weatherCurC.toString()) }
     var low by remember(metadata.weatherLowC) { mutableStateOf(metadata.weatherLowC.toString()) }
     var high by remember(metadata.weatherHighC) { mutableStateOf(metadata.weatherHighC.toString()) }
-    var fahrenheit by remember(metadata.weatherFahrenheit) { mutableStateOf(metadata.weatherFahrenheit) }
     var aqi by remember(metadata.weatherAqi) { mutableStateOf(metadata.weatherAqi.toString()) }
 
     val currentC = current.toIntOrNull()
@@ -431,7 +389,7 @@ private fun WeatherToolsCard(metadata: DeviceMetadataUiState, onPushWeather: (We
             currentC = currentC.coerceIn(-40, 50),
             lowC = lowC.coerceIn(-40, 50),
             highC = highC.coerceIn(-40, 50),
-            fahrenheit = fahrenheit,
+            fahrenheit = metadata.weatherFahrenheit,
             aqi = aqiValue.coerceIn(0, 999)
         )
     } else {
@@ -467,13 +425,6 @@ private fun WeatherToolsCard(metadata: DeviceMetadataUiState, onPushWeather: (We
             WeatherNumberField("最低温度", low, { low = it }, Modifier.weight(1f), allowNegative = true)
             WeatherNumberField("最高温度", high, { high = it }, Modifier.weight(1f), allowNegative = true)
         }
-        Column {
-            Text("手环显示单位", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !fahrenheit, onClick = { fahrenheit = false }, label = { Text("℃") })
-                FilterChip(selected = fahrenheit, onClick = { fahrenheit = true }, label = { Text("℉") })
-            }
-        }
         Button(
             onClick = {
                 if (draft != null) {
@@ -485,7 +436,7 @@ private fun WeatherToolsCard(metadata: DeviceMetadataUiState, onPushWeather: (We
                     onPushWeather(draft)
                 }
             },
-            enabled = draft != null && !metadata.isPaused,
+            enabled = draft != null && !metadata.isPaused && metadata.weatherPushEnabled,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("推送天气到手环")

@@ -5,11 +5,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import android.view.KeyEvent
 import com.thrall.band.ble.protocol.DailyToolsProtocol
 import com.thrall.band.ble.protocol.MusicControlEventParsed
 import com.thrall.band.ble.protocol.SettingProtocol
@@ -18,6 +21,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -219,6 +225,37 @@ class BandMusicController(
     }
 }
 
+class BandFindPhoneController(
+    private val transport: BandTransport,
+    private val onRingStateChanged: (Boolean) -> Unit,
+    private val logInfo: (String) -> Unit = { Log.i("BandCompanion", it) }
+) {
+    private var collectorJob: Job? = null
+
+    @Synchronized
+    fun start(scope: CoroutineScope) {
+        if (collectorJob?.isCompleted == false) return
+        collectorJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            transport.incomingPackets.collect { packet ->
+                if (packet.isEncrypted || packet.serviceId != SettingProtocol.SVC_LOST || packet.commandId != 0x01) {
+                    return@collect
+                }
+                val ring = SettingProtocol.parseFindPhoneEvent(packet.body) ?: return@collect
+                onRingStateChanged(ring)
+                logInfo("FIND_PHONE_EVENT ring=$ring")
+            }
+        }
+    }
+
+    suspend fun stopPhoneRingAndAck(): Boolean {
+        onRingStateChanged(false)
+        if (!transport.ensureConnected()) return false
+        val ok = transport.request(SettingProtocol.buildFindPhoneActionRequest(stop = true)).isReadableSuccess()
+        logInfo("FIND_PHONE_STOP_ACK ok=$ok")
+        return ok
+    }
+}
+
 object BandWeatherPusher {
     private val weatherMutex = Mutex()
 
@@ -261,6 +298,12 @@ class BandDailyToolsBridge(
         ::readCurrentMediaSnapshot,
         ::dispatchMediaCommand
     )
+    private val _isFindPhoneRinging = MutableStateFlow(false)
+    val isFindPhoneRinging: StateFlow<Boolean> = _isFindPhoneRinging.asStateFlow()
+    val findPhoneController = BandFindPhoneController(transport, ::handleFindPhoneRingState)
+
+    @Volatile
+    private var activeRingtone: Ringtone? = null
 
     @Volatile
     private var listenerComponent: ComponentName? = null
@@ -271,6 +314,32 @@ class BandDailyToolsBridge(
     fun start(scope: CoroutineScope) {
         bridgeScope = scope
         musicController.start(scope)
+        findPhoneController.start(scope)
+    }
+
+    suspend fun stopFindPhoneRinging(): Boolean = findPhoneController.stopPhoneRingAndAck()
+
+    @Synchronized
+    private fun handleFindPhoneRingState(ring: Boolean) {
+        _isFindPhoneRinging.value = ring
+        try {
+            if (!ring) {
+                activeRingtone?.stop()
+                activeRingtone = null
+                return
+            }
+
+            val ringtone = activeRingtone ?: RingtoneManager.getRingtone(
+                context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ) ?: return
+            activeRingtone = ringtone
+            if (!ringtone.isPlaying) {
+                ringtone.isLooping = true
+                ringtone.play()
+            }
+        } catch (exception: RuntimeException) {
+            Log.w("BandCompanion", "FIND_PHONE_RINGTONE_FAILED ring=$ring", exception)
+        }
     }
 
     fun updateActiveListenerComponent(component: ComponentName?) {
@@ -329,10 +398,22 @@ class BandDailyToolsBridge(
         val audio = context.getSystemService(AudioManager::class.java)
         try {
             when (event.op) {
-                1 -> controls?.play()
-                2 -> controls?.pause()
-                3 -> controls?.skipToPrevious()
-                4 -> controls?.skipToNext()
+                1 -> {
+                    if (controls != null) controls.play()
+                    else audio?.dispatchMediaKeyPress(KeyEvent.KEYCODE_MEDIA_PLAY)
+                }
+                2 -> {
+                    if (controls != null) controls.pause()
+                    else audio?.dispatchMediaKeyPress(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                }
+                3 -> {
+                    if (controls != null) controls.skipToPrevious()
+                    else audio?.dispatchMediaKeyPress(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                }
+                4 -> {
+                    if (controls != null) controls.skipToNext()
+                    else audio?.dispatchMediaKeyPress(KeyEvent.KEYCODE_MEDIA_NEXT)
+                }
                 5 -> audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
                 6 -> audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
             }
@@ -343,6 +424,11 @@ class BandDailyToolsBridge(
         } catch (_: SecurityException) {
             // Listener access or permission to change volume can be revoked.
         }
+    }
+
+    private fun AudioManager.dispatchMediaKeyPress(keyCode: Int) {
+        dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
     private fun activeMediaController(): MediaController? {

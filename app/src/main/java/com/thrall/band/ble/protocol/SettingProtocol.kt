@@ -43,6 +43,7 @@ data class DeviceSwitchStatusParsed(val capMask: Int, val queryMask: Int, val va
 
 object SettingProtocol {
     const val SVC_SETTING = 0x01
+    const val SVC_LOST = 0x0B
     const val STATUS_SUCCESS = 100000L
     const val STATUS_INVALID_FORMAT_BASE = 100001L
     const val STATUS_UNSUPPORTED = 100003L
@@ -236,10 +237,19 @@ object SettingProtocol {
             putByte(0x03, valMask)
         }
 
-    fun buildFindPhoneStopRequest(): ByteArray =
-        TlvCodec.buildMessage(0x0B, 0x02) { putByte(0x01, 0x02) }
+    fun buildSetDoNotDisturbRequest(enabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(SVC_SETTING, 0xA3) { putByte(0x01, if (enabled) 1 else 0) }
 
-    fun parseFindPhoneEvent(body: ByteArray): Boolean = readByteFields(body, 1)?.get(0) == 1
+    fun parseFindPhoneEvent(body: ByteArray): Boolean? =
+        readByteFields(body, 1)?.let { it[0] == 1 }
+
+    fun buildFindPhoneActionRequest(stop: Boolean = true): ByteArray =
+        TlvCodec.buildMessage(SVC_LOST, 0x02) { putByte(0x01, if (stop) 2 else 1) }
+
+    fun buildFindPhoneStopRequest(): ByteArray = buildFindPhoneActionRequest()
+
+    fun buildSetDisconnectReminderRequest(enabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(SVC_LOST, 0x03) { putByte(0x01, if (enabled) 1 else 0) }
 
     private fun readByteFields(body: ByteArray, count: Int): IntArray? {
         val cursor = TlvCursor(body)

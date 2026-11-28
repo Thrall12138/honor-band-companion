@@ -9,6 +9,9 @@ import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.MediaPlaybackSnapshot
 import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.ble.protocol.CommonUploadEngine
+import com.thrall.band.ble.protocol.AlarmProtocol
+import com.thrall.band.ble.protocol.BandAlarm
+import com.thrall.band.ble.protocol.DailyToolsProtocol
 import com.thrall.band.ble.protocol.DailyMotionParsed
 import com.thrall.band.ble.protocol.DeviceSwitchStatusParsed
 import com.thrall.band.ble.protocol.HealthProtocol
@@ -16,18 +19,27 @@ import com.thrall.band.ble.protocol.MagicDeployResult
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
 import com.thrall.band.ble.protocol.MagicWfInfoParsed
 import com.thrall.band.ble.protocol.SciSleepFrameParsed
+import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
 import com.thrall.band.ble.protocol.SettingProtocol
+import com.thrall.band.ble.protocol.StressProtocol
+import com.thrall.band.ble.protocol.StressReading
 import com.thrall.band.ble.protocol.UploadProgress
 import com.thrall.band.ble.protocol.WatchFaceItemParsed
 import com.thrall.band.ble.protocol.WatchFaceProtocol
 import com.thrall.band.ble.protocol.WorkoutProtocol
 import com.thrall.band.watchface.MagicWfProjectSpec
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
+import java.time.LocalDate
 import kotlin.math.roundToInt
 
 data class SyncReport(
@@ -52,27 +64,44 @@ class BandRepository(
     val metadataState: StateFlow<DeviceMetadataUiState> = preferences.state
     val uploadProgress: StateFlow<UploadProgress> = uploadEngine.progress
 
+    val isFindPhoneRinging: StateFlow<Boolean> = dailyToolsBridge.isFindPhoneRinging
+
+    private val hardwareSwitches = Mutex()
+    private val sleepFrameWrites = Mutex()
     private val watchFaceProjectWrites = Mutex()
     private val workoutDetailSync = Mutex()
+    private val alarmWrites = Mutex()
+    private val weatherOperations = Mutex()
 
-    fun observeLatestDailySummary(): Flow<DailySummaryEntity?> = dao.observeLatestDailySummary()
-    fun observeLatestSleepSession(): Flow<SleepSessionEntity?> = dao.observeLatestSleepSession()
-    fun observeRecentHrvSamples(): Flow<List<HrvSampleEntity>> = dao.observeRecentHrvSamples()
     fun observeWatchFaceProjects(): Flow<List<WatchFaceProjectEntity>> = watchFaceDao.observeAllProjects()
-    fun observeWorkouts(): Flow<List<WorkoutSummaryEntity>> = dao.observeWorkouts()
     fun observeWorkoutDetailPoints(recordId: Int): Flow<List<WorkoutDetailPointEntity>> = dao.observeWorkoutDetailPoints(recordId)
     fun observeWorkoutPaces(recordId: Int): Flow<List<WorkoutPaceEntity>> = dao.observeWorkoutPaces(recordId)
-    fun observeSleepSegments(daySec: Long): Flow<List<SleepSegmentEntity>> = dao.observeSleepSegments(daySec)
 
-    fun observeTodayMinuteSamples(): Flow<List<MinuteSampleEntity>> {
-        val (startSec, endSec) = todayAndYesterdayWindowSec()
-        return dao.observeMinuteSamples(startSec, endSec)
-    }
-
-    fun observeTodayIntensityStates(): Flow<List<IntensityStateEntity>> {
-        // Keep the query open for intervals saved by later syncs today.
-        val (startSec, endSec) = todayAndYesterdayWindowSec(includeRestOfToday = true)
-        return dao.observeIntensityStates(startSec, endSec)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal fun observeHealthDay(date: LocalDate): Flow<HealthDay> {
+        val window = HealthDayWindow(date)
+        val start = window.startSec
+        val end = window.endSec
+        val measurements = combine(
+            dao.observeDailySummary(start, end),
+            dao.observeMinuteSamples(start, end),
+            dao.observeHrvSamplesInWindow(start, end),
+            dao.observeIntensityStates(start, end),
+            dao.observeWorkouts(start, end)
+        ) { summary, minutes, hrv, intensity, workouts ->
+            HealthDay(
+                date, summary, minutes, hrv,
+                intensity.map { it.copy(startEpochSec = maxOf(start, it.startEpochSec), endEpochSec = minOf(end + 1, it.endEpochSec)) },
+                workouts
+            )
+        }
+        val sleep = dao.observeSleepSessionInRange(start, end).flatMapLatest { session ->
+            if (session == null) flowOf(null to emptyList())
+            else dao.observeSleepSegments(session.sessionDaySec).map { session to it }
+        }
+        return combine(measurements, sleep) { day, (session, segments) ->
+            day.copy(sleep = session, sleepSegments = segments)
+        }
     }
 
     fun setPaused(paused: Boolean) {
@@ -89,6 +118,38 @@ class BandRepository(
             )
         }
     }
+
+    suspend fun syncGoalsToBand(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int): Boolean {
+        updateGoals(stepGoal, calorieGoal, activeMinutesGoal)
+        val metadata = metadataState.value
+        if (!connectionManager.ensureConnected()) return false
+        return writeSetting(
+            HealthProtocol.buildSetMotionGoalRequest(
+                metadata.stepGoal, metadata.calorieGoal, activeMinutes = metadata.activeMinutesGoal
+            ),
+            "MOTION_GOAL"
+        )
+    }
+
+    suspend fun buildOfflineBackupJson(): String {
+        val metadata = metadataState.value
+        return HealthDataExporter.toJson(
+            OfflineHealthBackup(
+                exportedAtEpochSec = System.currentTimeMillis() / 1_000L,
+                model = metadata.model,
+                firmwareVersion = metadata.firmwareVersion,
+                dailySummaries = dao.getAllDailySummaries(),
+                sleepSessions = dao.getAllSleepSessions(),
+                hrvSamples = dao.getAllHrvSamples(),
+                workouts = dao.getAllWorkouts()
+            )
+        )
+    }
+
+    suspend fun buildDailySummaryCsv(): String =
+        HealthDataExporter.dailySummariesToCsv(dao.getAllDailySummaries())
+
+    suspend fun stopFindPhoneRing(): Boolean = dailyToolsBridge.stopFindPhoneRinging()
 
     suspend fun findBand(ring: Boolean): Boolean {
         if (!connectionManager.ensureConnected()) return false
@@ -112,6 +173,22 @@ class BandRepository(
         val ok = setPkt != null && (setPkt.errorCode == SettingProtocol.STATUS_SUCCESS || setPkt.errorCode < 0)
         Log.i(TAG, "TIME_SYNC_OK ok=$ok status=${setPkt?.errorCode ?: -1}")
         return ok
+    }
+
+    suspend fun refreshWatchFaceParams() {
+        if (!connectionManager.ensureConnected()) return
+        val params = connectionManager.request(WatchFaceProtocol.buildWatchFaceParamsRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { WatchFaceProtocol.parseWatchFaceParams(it.body) } ?: return
+        preferences.update {
+            it.copy(
+                watchFaceWidth = params.widthPx,
+                watchFaceHeight = params.heightPx,
+                watchFaceShape = params.productShape,
+                watchFaceAlbumSlots = params.albumSlots
+            )
+        }
+        Log.i(TAG, "WATCHFACE_PARAMS_OK dims=${params.widthPx}x${params.heightPx} shape=${params.productShape}")
     }
 
     suspend fun listInstalledWatchFaces(): List<WatchFaceItemParsed> {
@@ -190,11 +267,111 @@ class BandRepository(
         return result
     }
 
-    suspend fun setScreenAutoLight(enabled: Boolean): Boolean {
-        if (!connectionManager.ensureConnected()) return false
-        val ok = writeSetting(SettingProtocol.buildSetScreenAutoLightRequest(enabled), "SCREEN_AUTO_LIGHT")
-        if (ok) preferences.update { it.copy(screenAutoLight = enabled) }
-        return ok
+    suspend fun setScreenAutoLight(enabled: Boolean): Boolean =
+        writeHardwareSwitch(SettingProtocol.buildSetScreenAutoLightRequest(enabled), "SCREEN_AUTO_LIGHT") {
+            it.copy(screenAutoLight = enabled)
+        }
+
+    suspend fun setActivityRemind(enabled: Boolean): Boolean =
+        writeHardwareSwitch(HealthProtocol.buildSetActivityRemindRequest(enabled), "ACTIVITY_REMIND") {
+            it.copy(activityRemindEnabled = enabled)
+        }
+
+    suspend fun setContinuousHeartRate(enabled: Boolean): Boolean =
+        writeHardwareSwitch(HealthProtocol.buildSetContinuousHeartRateRequest(enabled), "CONTINUOUS_HR") {
+            it.copy(continuousHrEnabled = enabled)
+        }
+
+    suspend fun setContinuousBloodOxygen(enabled: Boolean): Boolean =
+        writeHardwareSwitch(HealthProtocol.buildSetContinuousBloodOxygenRequest(enabled), "PERIODIC_SPO2") {
+            it.copy(periodicSpo2Enabled = enabled)
+        }
+
+    suspend fun setSciSleep(enabled: Boolean): Boolean =
+        writeHardwareSwitch(HealthProtocol.buildSetSciSleepRequest(enabled), "SCI_SLEEP") {
+            it.copy(sciSleepEnabled = enabled)
+        }
+
+    suspend fun setHrvAutoDetect(enabled: Boolean): Boolean =
+        writeHardwareSwitch(HealthProtocol.buildSetHrvDetectionSwitchStatusRequest(enabled), "HRV_DETECT") {
+            it.copy(hrvAutoDetectEnabled = enabled)
+        }
+
+    suspend fun setDoNotDisturb(enabled: Boolean): Boolean =
+        writeHardwareSwitch(SettingProtocol.buildSetDoNotDisturbRequest(enabled), "DND_MODE") {
+            it.copy(dndEnabled = enabled)
+        }
+
+    suspend fun setDisconnectReminder(enabled: Boolean): Boolean =
+        writeHardwareSwitch(SettingProtocol.buildSetDisconnectReminderRequest(enabled), "DISCONNECT_REMINDER") {
+            it.copy(disconnectReminder = enabled)
+        }
+
+    suspend fun setStressMonitoring(enabled: Boolean): Boolean =
+        writeHardwareSwitch(HealthProtocol.buildSetAutoStressRequest(enabled), "AUTO_STRESS") {
+            it.copy(stressMonitoring = enabled)
+        }
+
+    suspend fun setHeartRateMode(smart: Boolean, enabled: Boolean = true): Boolean =
+        writeHardwareSwitch(
+            if (smart) HealthProtocol.buildSetAutoHeartRateRequest(enabled)
+            else HealthProtocol.buildSetContinuousHeartRateRequest(enabled),
+            "HEART_RATE_MODE"
+        ) {
+            it.copy(smartHeartRate = smart && enabled, continuousHrEnabled = !smart && enabled)
+        }
+
+    suspend fun setHeartRateAlert(high: Boolean, limit: Int): Boolean =
+        writeHardwareSwitch(HealthProtocol.buildHeartRateAlertRequest(high, limit), "HEART_RATE_ALERT") {
+            if (high) it.copy(heartHighAlert = limit) else it.copy(heartLowAlert = limit)
+        }
+
+    suspend fun setScheduleEnabled(enabled: Boolean): Boolean =
+        writeHardwareSwitch(SettingProtocol.buildSetDeviceSwitchInfoRequest(8, 8, if (enabled) 8 else 0), "SCHEDULE_SWITCH") {
+            it.copy(scheduleEnabled = enabled)
+        }
+
+    suspend fun setTemperatureUnit(fahrenheit: Boolean): Boolean = weatherOperations.withLock {
+        writeHardwareSwitch(DailyToolsProtocol.buildTempUnitSet(fahrenheit), "WEATHER_UNIT") {
+            it.copy(weatherFahrenheit = fahrenheit)
+        }
+    }
+
+    internal suspend fun readAlarms(): List<BandAlarm>? = alarmWrites.withLock {
+        if (!connectionManager.ensureConnected()) return@withLock null
+        readAlarmsFromBand()
+    }
+
+    private suspend fun readAlarmsFromBand(): List<BandAlarm>? {
+        val reply = connectionManager.request(AlarmProtocol.readRequest()) ?: return null
+        return if (reply.isReadableReply()) AlarmProtocol.parseList(reply.body) else null
+    }
+
+    internal suspend fun changeAlarm(expected: BandAlarm?, changed: BandAlarm?): List<BandAlarm>? = alarmWrites.withLock {
+        if (!connectionManager.ensureConnected()) return@withLock null
+        val current = readAlarmsFromBand() ?: return@withLock null
+        if (expected != null && expected !in current) return@withLock null
+        val next = if (expected == null) {
+            if (changed == null || current.size >= AlarmProtocol.LIMIT) return@withLock null
+            val id = (0 until AlarmProtocol.LIMIT).firstOrNull { candidate -> current.none { it.id == candidate } }
+                ?: return@withLock null
+            current + changed.copy(id = id)
+        } else {
+            current.mapNotNull { if (it.id == expected.id) changed?.copy(id = expected.id) else it }
+        }
+        if (!writeSetting(AlarmProtocol.writeRequest(next), "ALARM_LIST")) return@withLock null
+        readAlarmsFromBand()
+    }
+
+    private suspend fun writeHardwareSwitch(
+        request: ByteArray,
+        marker: String,
+        update: (DeviceMetadataUiState) -> DeviceMetadataUiState
+    ): Boolean = hardwareSwitches.withLock {
+        if (!connectionManager.ensureConnected()) return@withLock false
+        val ok = writeSetting(request, marker)
+        if (ok) preferences.update(update)
+        ok
     }
 
     suspend fun setTimeDisplayFormat(dateFormat: Int = 1, timeFormat: Int = 2): Boolean {
@@ -204,18 +381,66 @@ class BandRepository(
         return ok
     }
 
-    suspend fun refreshHardwareSwitches(): Boolean {
-        if (!connectionManager.ensureConnected()) return false
+    suspend fun refreshHardwareSwitches(): Boolean = hardwareSwitches.withLock {
+        if (!connectionManager.ensureConnected()) return@withLock false
         val autoLightState = connectionManager.request(SettingProtocol.buildGetScreenAutoLightRequest())
             ?.takeIf { it.isReadableReply() }
             ?.let { SettingProtocol.parseScreenAutoLightState(it.body) }
+        val switchStatus = queryDeviceSwitchStatus()
         val autoOk = autoLightState != null
-        if (autoLightState != null) {
-            preferences.update { it.copy(screenAutoLight = (autoLightState.first == 1)) }
-        }
-        val switchOk = queryDeviceSwitchStatus() != null
+        val switchOk = switchStatus != null
         Log.i(TAG, "SWITCH_STATUS_OK autoLight=$autoOk switch9a=$switchOk")
-        return autoOk || switchOk
+
+        val activityRemind = connectionManager.request(HealthProtocol.buildGetActivityRemindRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { HealthProtocol.parseActivityRemind(it.body) }
+        val heartRate = connectionManager.request(HealthProtocol.buildGetHeartRateSwitchStatusRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { HealthProtocol.parseHeartRateSwitchStatus(it.body) }
+        val spo2 = connectionManager.request(HealthProtocol.buildGetSpo2SwitchStatusRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { HealthProtocol.parseSpo2SwitchStatus(it.body) }
+        val sleep = connectionManager.request(HealthProtocol.buildGetSleepSwitchStatusRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { HealthProtocol.parseSleepSwitchStatus(it.body) }
+        val hrv = connectionManager.request(HealthProtocol.buildQueryHrvDetectionSwitchStatusRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { HealthProtocol.parseHrvDetectionSwitchStatus(it.body) }
+        val stress = connectionManager.request(HealthProtocol.buildGetStressSwitchStatusRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { HealthProtocol.parseStressSwitchStatus(it.body) }
+
+        val hrOk = heartRate != null
+        val spo2Ok = spo2 != null
+        val sleepOk = sleep != null
+        val hrvOk = hrv != null
+        val remindOk = activityRemind != null
+        val anyOk = autoOk || switchOk || hrOk || spo2Ok || sleepOk || hrvOk || remindOk || stress != null
+        if (anyOk) {
+            preferences.update {
+                it.copy(
+                    screenAutoLight = autoLightState?.let { state -> state.first == 1 } ?: it.screenAutoLight,
+                    dndEnabled = switchStatus?.let { status -> (status.valMask and 0x04) != 0 } ?: it.dndEnabled,
+                    activityRemindEnabled = activityRemind?.enabled ?: it.activityRemindEnabled,
+                    continuousHrEnabled = heartRate?.continuousMeasure ?: it.continuousHrEnabled,
+                    periodicSpo2Enabled = spo2?.periodicSpo2 ?: it.periodicSpo2Enabled,
+                    sciSleepEnabled = sleep?.sleepMonitoring ?: it.sciSleepEnabled,
+                    hrvAutoDetectEnabled = hrv ?: it.hrvAutoDetectEnabled,
+                    disconnectReminder = switchStatus?.takeIf { status -> status.capMask and 1 != 0 }
+                        ?.let { status -> status.valMask and 1 != 0 } ?: it.disconnectReminder,
+                    scheduleEnabled = switchStatus?.takeIf { status -> status.capMask and 8 != 0 }
+                        ?.let { status -> status.valMask and 8 != 0 } ?: it.scheduleEnabled,
+                    stressMonitoring = stress ?: it.stressMonitoring,
+                    smartHeartRate = heartRate?.autoMeasure ?: it.smartHeartRate,
+                    heartHighAlert = heartRate?.let { reading -> if (reading.raiseRemind) reading.raiseValue else 0 }
+                        ?: it.heartHighAlert,
+                    heartLowAlert = heartRate?.let { reading -> if (reading.downRemind) reading.downValue else 0 }
+                        ?: it.heartLowAlert
+                )
+            }
+        }
+        Log.i(TAG, "HEALTH_SWITCHES_OK hr=$hrOk spo2=$spo2Ok sleep=$sleepOk hrv=$hrvOk remind=$remindOk")
+        anyOk
     }
 
     suspend fun queryDeviceSwitchStatus(): DeviceSwitchStatusParsed? {
@@ -224,7 +449,8 @@ class BandRepository(
         return SettingProtocol.parseDeviceSwitchStatus(pkt.body)
     }
 
-    suspend fun pushWeather(draft: WeatherDraft): Boolean {
+    suspend fun pushWeather(draft: WeatherDraft): Boolean = weatherOperations.withLock {
+        if (!metadataState.value.weatherPushEnabled) return@withLock false
         val ok = BandWeatherPusher.pushWeather(connectionManager, draft)
         if (ok) {
             preferences.update {
@@ -235,12 +461,29 @@ class BandRepository(
                     weatherLowC = draft.lowC,
                     weatherHighC = draft.highC,
                     weatherFahrenheit = draft.fahrenheit,
-                    weatherAqi = draft.aqi
+                    weatherAqi = draft.aqi,
+                    weatherUpdatedSec = System.currentTimeMillis() / 1000L
                 )
             }
         }
         Log.i(TAG, "WEATHER_PUSH_OK ok=$ok")
-        return ok
+        ok
+    }
+
+    internal suspend fun respondToWeatherRequest() = weatherOperations.withLock {
+        val state = metadataState.value
+        val age = System.currentTimeMillis() / 1000L - state.weatherUpdatedSec
+        if (!state.weatherPushEnabled || state.isPaused || state.weatherUpdatedSec == 0L || age !in 0..21_600L) return@withLock
+        BandWeatherPusher.pushWeather(
+            connectionManager,
+            WeatherDraft(
+                city = state.weatherCity, phenomenon = state.weatherPhenomenon, currentC = state.weatherCurC,
+                lowC = state.weatherLowC, highC = state.weatherHighC, fahrenheit = state.weatherFahrenheit,
+                aqi = state.weatherAqi
+            ),
+            nowSec = state.weatherUpdatedSec
+        )
+        Unit
     }
 
     suspend fun sendTestNotification(vibrate: Boolean): Int? =
@@ -298,23 +541,7 @@ class BandRepository(
         syncTimeNow()
 
         // 4. WatchFace params & installed list (27 01 / 27 02)
-        connectionManager.request(WatchFaceProtocol.buildWatchFaceParamsRequest())?.let { pkt ->
-            val wfParams = WatchFaceProtocol.parseWatchFaceParams(pkt.body)
-            if (wfParams != null) {
-                preferences.update {
-                    it.copy(
-                        watchFaceWidth = wfParams.widthPx,
-                        watchFaceHeight = wfParams.heightPx,
-                        watchFaceShape = wfParams.productShape,
-                        watchFaceAlbumSlots = wfParams.albumSlots
-                    )
-                }
-                Log.i(
-                    TAG,
-                    "WATCHFACE_PARAMS_OK dims=${wfParams.widthPx}x${wfParams.heightPx} shape=${wfParams.productShape}"
-                )
-            }
-        }
+        refreshWatchFaceParams()
         listInstalledWatchFaces()
 
         // 5. Daily motion summary (07 03)
@@ -499,10 +726,38 @@ class BandRepository(
                 Log.i(TAG, "RECOVERY_HR_OK count=${list.size}")
             }
 
+        syncStressHistory(windowStart, windowEnd)
         preferences.update { it.copy(lastSyncEpochSec = System.currentTimeMillis() / 1000L) }
         Log.i(TAG, "ROOM_PERSIST_OK")
         Log.i(TAG, "SYNC_COMPLETE")
         return SyncReport(true, "SYNC_COMPLETE")
+    }
+
+    private suspend fun syncStressHistory(startSec: Long, endSec: Long) {
+        val reply = connectionManager.request(StressProtocol.buildIndexRequest(startSec, endSec)) ?: return
+        if (!reply.isReadableReply()) {
+            Log.i(TAG, "STRESS_HISTORY_UNAVAILABLE status=${reply.errorCode}")
+            return
+        }
+        val indices = StressProtocol.parseIndices(reply.body) ?: return
+        val readings = mutableMapOf<Long, Pair<StressReading, Int>>()
+        for (index in indices.take(128)) {
+            val packet = connectionManager.request(StressProtocol.buildFrameRequest(index)) ?: break
+            if (!packet.isReadableReply()) continue
+            val frame = StressProtocol.parseFrame(packet.body)?.takeIf { it.index == index } ?: continue
+            for (reading in frame.readings) {
+                if (reading.epochSec !in startSec..endSec) continue
+                val minute = reading.epochSec / 60 * 60
+                val previous = readings[minute]?.first
+                if (previous == null || reading.epochSec >= previous.epochSec) readings[minute] = reading to index
+            }
+        }
+        if (readings.isNotEmpty()) {
+            dao.upsertMinuteSamples(readings.map { (minute, reading) ->
+                MinuteSampleEntity(minute, STRESS_METRIC_CODE, reading.first.score, reading.second)
+            })
+        }
+        Log.i(TAG, "STRESS_SYNC_OK samples=${readings.size}")
     }
 
     suspend fun syncWorkoutDetail(recordId: Int, detailFrames: Int = 8, paceFrames: Int = 4): Boolean {
@@ -566,7 +821,8 @@ class BandRepository(
         heartRates.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
     }
 
-    private suspend fun persistSciSleepFrame(frame: SciSleepFrameParsed) {
+    private suspend fun persistSciSleepFrame(frame: SciSleepFrameParsed) = sleepFrameWrites.withLock {
+        val existing = dao.getSleepSessionByDay(frame.dayTimeSec)
         var deepSec = 0
         var lightSec = 0
         var remSec = 0
@@ -587,7 +843,12 @@ class BandRepository(
                 stageCode = seg.stageCode
             )
         }
-        dao.upsertSleepSession(
+        val newPrimary = (deepSec + lightSec + remSec) / 60
+        val newNap = napSec / 60
+        val existingPrimary = existing?.let { it.deepMinutes + it.lightMinutes + it.remMinutes } ?: 0
+        val session = if (existing != null && existingPrimary > newPrimary && newNap > 0) {
+            existing.copy(napMinutes = maxOf(existing.napMinutes, newNap))
+        } else {
             SleepSessionEntity(
                 sessionDaySec = frame.dayTimeSec,
                 sleepStartSec = frame.startTimeSec,
@@ -599,12 +860,11 @@ class BandRepository(
                 lightMinutes = lightSec / 60,
                 remMinutes = remSec / 60,
                 awakeMinutes = awakeSec / 60,
-                napMinutes = napSec / 60
+                napMinutes = newNap
             )
-        )
-        if (segEntities.isNotEmpty()) {
-            dao.upsertSleepSegments(segEntities)
         }
+        dao.upsertSleepSession(session)
+        dao.upsertSleepSegments(segEntities)
     }
 
     private fun startOfTodayEpochSec(): Long {
@@ -616,7 +876,7 @@ class BandRepository(
         return cal.timeInMillis / 1000L
     }
 
-    private fun todayAndYesterdayWindowSec(includeRestOfToday: Boolean = false): Pair<Long, Long> {
+    private fun todayAndYesterdayWindowSec(): Pair<Long, Long> {
         val cal = Calendar.getInstance()
         val now = cal.timeInMillis / 1000L
         cal.add(Calendar.DATE, -1)
@@ -624,9 +884,6 @@ class BandRepository(
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
         cal.set(Calendar.MILLISECOND, 0)
-        val start = cal.timeInMillis / 1000L
-        if (!includeRestOfToday) return start to now
-        cal.add(Calendar.DATE, 2)
-        return start to (cal.timeInMillis / 1000L - 1L)
+        return cal.timeInMillis / 1000L to now
     }
 }

@@ -8,20 +8,15 @@ import com.thrall.band.BandCompanionApp
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.MediaPlaybackSnapshot
 import com.thrall.band.ble.WeatherDraft
+import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.ble.protocol.MagicWfInfoParsed
 import com.thrall.band.ble.protocol.UploadProgress
 import com.thrall.band.ble.protocol.WatchFaceItemParsed
-import com.thrall.band.data.DailySummaryEntity
 import com.thrall.band.data.DeviceMetadataUiState
-import com.thrall.band.data.HrvSampleEntity
-import com.thrall.band.data.IntensityStateEntity
-import com.thrall.band.data.MinuteSampleEntity
-import com.thrall.band.data.SleepSegmentEntity
-import com.thrall.band.data.SleepSessionEntity
+import com.thrall.band.data.HealthDay
 import com.thrall.band.data.WatchFaceProjectEntity
 import com.thrall.band.data.WorkoutDetailPointEntity
 import com.thrall.band.data.WorkoutPaceEntity
-import com.thrall.band.data.WorkoutSummaryEntity
 import com.thrall.band.watchface.MagicWfBinaryCompiler
 import com.thrall.band.watchface.MagicWfProjectSpec
 import kotlinx.coroutines.CancellationException
@@ -40,44 +35,33 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as BandCompanionApp
     private val repository = app.repository
     private val watchFaceProjectAssets = Mutex()
+    private val watchFaceRefresh = Mutex()
 
     val connectionState: StateFlow<ConnectionState> = repository.connectionState
     val metadataState: StateFlow<DeviceMetadataUiState> = repository.metadataState
     val uploadProgress: StateFlow<UploadProgress> = repository.uploadProgress
+    val isFindPhoneRinging: StateFlow<Boolean> = repository.isFindPhoneRinging
 
-    val dailySummary: StateFlow<DailySummaryEntity?> = repository.observeLatestDailySummary()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    private val _selectedHistoryDate = MutableStateFlow(LocalDate.now())
+    val selectedHistoryDate: StateFlow<LocalDate> = _selectedHistoryDate.asStateFlow()
 
-    val minuteSamples: StateFlow<List<MinuteSampleEntity>> = repository.observeTodayMinuteSamples()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    val intensityStates: StateFlow<List<IntensityStateEntity>> = repository.observeTodayIntensityStates()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    val latestSleep: StateFlow<SleepSessionEntity?> = repository.observeLatestSleepSession()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    val sleepSegments: StateFlow<List<SleepSegmentEntity>> = latestSleep
-        .flatMapLatest { session ->
-            if (session == null) flowOf(emptyList())
-            else repository.observeSleepSegments(session.sessionDaySec)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    val workouts: StateFlow<List<WorkoutSummaryEntity>> = repository.observeWorkouts()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    internal val selectedDay: StateFlow<HealthDay> = _selectedHistoryDate
+        .flatMapLatest(repository::observeHealthDay)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HealthDay(_selectedHistoryDate.value))
 
     private val _selectedWorkoutId = MutableStateFlow<Int?>(null)
     val selectedWorkoutId: StateFlow<Int?> = _selectedWorkoutId.asStateFlow()
 
-    private val activeWorkoutId = combine(_selectedWorkoutId, workouts) { selectedId, recentWorkouts ->
-        selectedId ?: recentWorkouts.firstOrNull()?.recordId
+    private val activeWorkoutId = combine(_selectedWorkoutId, selectedDay, selectedHistoryDate) { selectedId, day, date ->
+        val workouts = day.takeIf { it.date == date }?.workouts.orEmpty()
+        workouts.firstOrNull { it.recordId == selectedId }?.recordId ?: workouts.firstOrNull()?.recordId
     }.distinctUntilChanged()
 
     val selectedWorkoutPoints: StateFlow<List<WorkoutDetailPointEntity>> = activeWorkoutId
@@ -92,9 +76,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (recordId == null) flowOf(emptyList())
             else repository.observeWorkoutPaces(recordId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    val hrvSamples: StateFlow<List<HrvSampleEntity>> = repository.observeRecentHrvSamples()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val watchFaceProjects: StateFlow<List<WatchFaceProjectEntity>> = repository.observeWatchFaceProjects()
@@ -129,6 +110,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectHistoryDate(date: LocalDate) {
+        val selected = minOf(date, LocalDate.now())
+        if (_selectedHistoryDate.value == selected) return
+        _selectedWorkoutId.value = null
+        _selectedHistoryDate.value = selected
+    }
+
+    fun shiftHistoryDay(deltaDays: Long) {
+        selectHistoryDate(selectedHistoryDate.value.plusDays(deltaDays))
+    }
+
     fun selectWorkout(recordId: Int?) {
         _selectedWorkoutId.value = recordId
     }
@@ -159,6 +151,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun stopFindPhoneRing() {
+        viewModelScope.launch {
+            val acknowledged = repository.stopFindPhoneRing()
+            _actionMessage.value = if (acknowledged) "已停止手机响铃" else "已停止手机响铃，手环未确认"
+        }
+    }
+
     fun refreshHardwareSwitches() {
         viewModelScope.launch {
             val ok = repository.refreshHardwareSwitches()
@@ -173,6 +172,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 !ok -> "抬腕亮屏设置失败"
                 enabled -> "已开启抬腕亮屏"
                 else -> "已关闭抬腕亮屏"
+            }
+        }
+    }
+
+    fun setActivityRemind(enabled: Boolean) = setHealthSwitch("久坐提醒", enabled, repository::setActivityRemind)
+
+    fun setContinuousHeartRate(enabled: Boolean) =
+        setHealthSwitch("连续心率监测", enabled, repository::setContinuousHeartRate)
+
+    fun setContinuousBloodOxygen(enabled: Boolean) =
+        setHealthSwitch("血氧自动监测", enabled, repository::setContinuousBloodOxygen)
+
+    fun setSciSleep(enabled: Boolean) = setHealthSwitch("科学睡眠监测", enabled, repository::setSciSleep)
+
+    fun setHrvAutoDetect(enabled: Boolean) = setHealthSwitch("HRV 自动检测", enabled, repository::setHrvAutoDetect)
+
+    fun setDoNotDisturb(enabled: Boolean) = setHealthSwitch("手环勿扰模式", enabled, repository::setDoNotDisturb)
+
+    fun setDisconnectReminder(enabled: Boolean) = setHealthSwitch("蓝牙断开提醒", enabled, repository::setDisconnectReminder)
+
+    fun setStressMonitoring(enabled: Boolean) = setHealthSwitch("压力自动检测", enabled, repository::setStressMonitoring)
+
+    fun setScheduleEnabled(enabled: Boolean) = setHealthSwitch("手环日程", enabled, repository::setScheduleEnabled)
+
+    fun setHeartMonitoring(enabled: Boolean) {
+        val settings = metadataState.value
+        val smart = settings.smartHeartRate == true || !settings.continuousHrEnabled
+        setHealthSwitch("连续测量心率", enabled) { repository.setHeartRateMode(smart, it) }
+    }
+
+    fun selectHeartMode(smart: Boolean) {
+        viewModelScope.launch {
+            val ok = repository.setHeartRateMode(smart)
+            _actionMessage.value = if (ok) "已更新心率测量方式" else "手环未确认心率测量方式"
+        }
+    }
+
+    fun setHeartRateAlert(high: Boolean, limit: Int) {
+        viewModelScope.launch {
+            val ok = repository.setHeartRateAlert(high, limit)
+            _actionMessage.value = if (ok) "已更新心率提醒" else "手环未确认心率提醒"
+        }
+    }
+
+    fun setWeatherPushEnabled(enabled: Boolean) {
+        repository.preferences.update { it.copy(weatherPushEnabled = enabled) }
+    }
+
+    fun setTemperatureUnit(fahrenheit: Boolean) {
+        viewModelScope.launch {
+            val ok = repository.setTemperatureUnit(fahrenheit)
+            _actionMessage.value = if (ok) "已更新气温单位" else "手环未确认气温单位"
+        }
+    }
+
+    private val _deviceAlarms = MutableStateFlow<List<BandAlarm>?>(null)
+    internal val deviceAlarms = _deviceAlarms.asStateFlow()
+    private val _alarmBusy = MutableStateFlow(false)
+    internal val alarmBusy = _alarmBusy.asStateFlow()
+
+    fun refreshAlarms() = updateAlarmList(repository::readAlarms)
+
+    internal fun changeAlarm(original: BandAlarm?, updated: BandAlarm?) =
+        updateAlarmList { repository.changeAlarm(original, updated) }
+
+    private fun updateAlarmList(operation: suspend () -> List<BandAlarm>?) {
+        if (!_alarmBusy.compareAndSet(expect = false, update = true)) return
+        viewModelScope.launch {
+            try {
+                _deviceAlarms.value = operation()
+                if (_deviceAlarms.value == null) _actionMessage.value = "手环未返回可确认的闹钟列表"
+            } finally {
+                _alarmBusy.value = false
+            }
+        }
+    }
+
+    private fun setHealthSwitch(label: String, enabled: Boolean, write: suspend (Boolean) -> Boolean) {
+        viewModelScope.launch {
+            _actionMessage.value = when {
+                !write(enabled) -> "${label}设置失败"
+                enabled -> "已开启$label"
+                else -> "已关闭$label"
             }
         }
     }
@@ -261,7 +343,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { refreshWatchFaceState() }
     }
 
-    private suspend fun refreshWatchFaceState() {
+    private suspend fun refreshWatchFaceState() = watchFaceRefresh.withLock {
+        repository.refreshWatchFaceParams()
         _installedWatchFaces.value = repository.listInstalledWatchFaces()
         _magicWfSlots.value = repository.queryMagicWfSlots()
     }
@@ -395,6 +478,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateGoals(steps: Int, calories: Int, activeMinutes: Int) {
         repository.updateGoals(steps, calories, activeMinutes)
+        _actionMessage.value = "目标已保存到本地"
+    }
+
+    fun syncGoalsToBand(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int) {
+        viewModelScope.launch {
+            val ok = repository.syncGoalsToBand(stepGoal, calorieGoal, activeMinutesGoal)
+            _actionMessage.value = if (ok) "目标已同步至手环" else "目标已保存到本地，手环同步失败"
+        }
+    }
+
+    fun exportHealthBackupJson(uri: Uri) =
+        exportHealthData(uri, "已导出完整 JSON 备份", repository::buildOfflineBackupJson)
+
+    fun exportDailySummaryCsv(uri: Uri) =
+        exportHealthData(uri, "已导出每日汇总 CSV", repository::buildDailySummaryCsv)
+
+    private fun exportHealthData(uri: Uri, successMessage: String, build: suspend () -> String) {
+        viewModelScope.launch {
+            _actionMessage.value = try {
+                withContext(Dispatchers.IO) {
+                    val bytes = build().toByteArray(Charsets.UTF_8)
+                    val stream = checkNotNull(app.contentResolver.openOutputStream(uri))
+                    stream.use { it.write(bytes) }
+                }
+                successMessage
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                "导出失败"
+            }
+        }
     }
 
     fun clearMessage() {

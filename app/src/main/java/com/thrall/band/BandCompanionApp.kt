@@ -4,6 +4,7 @@ import android.app.Application
 import com.thrall.band.ble.BandConnectionManager
 import com.thrall.band.ble.BandDailyToolsBridge
 import com.thrall.band.ble.NotificationFilterConfig
+import com.thrall.band.ble.TlvCursor
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
 import com.thrall.band.data.AppDatabase
@@ -14,6 +15,8 @@ import com.thrall.band.watchface.WatchFaceAssetStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 class BandCompanionApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -72,5 +75,15 @@ class BandCompanionApp : Application() {
             dailyToolsBridge = dailyToolsBridge,
             preferences = preferencesStore
         )
+        appScope.launch {
+            connectionManager.incomingPackets.collect { packet ->
+                if (!packet.isEncrypted && packet.serviceId == 0x0F && packet.commandId == 0x04) {
+                    val body = TlvCursor(packet.body)
+                    if (body.next() && body.tag == 0x01 && body.len == 1 && body.asInt() == 1) {
+                        repository.respondToWeatherRequest()
+                    }
+                }
+            }
+        }
     }
 }

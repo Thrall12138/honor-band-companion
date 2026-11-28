@@ -2,9 +2,15 @@
 
 An **offline-first**, zero-network-permission Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**.
 
-## Features (v0.1.0)
+## Current build (v0.7.2)
 
-- **Zero Network Permissions**: Declares only `android.permission.BLUETOOTH_CONNECT`; no `INTERNET` permission. All health metrics remain strictly in local Room SQLite storage.
+The debug build uses `com.thrall.band` and Room v3. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
+
+Alarm changes require a readable list from the wearable before writing an updated list. The application management page controls the wearable schedule switch. Automatic weather responses reuse the last manually supplied current conditions.
+
+## Features
+
+- **Offline storage**. The APK declares no `INTERNET` permission. Health data is stored in Room and can be exported locally as a JSON backup or daily-summary CSV.
 - **BLE Link V2 & MBB TLV Stack**:
   - `LinkV2Codec` + `LinkV2StreamAssembler`: single-frame & multi-slice TX/RX, 8-bit FSN wrap-around, CRC-16/XMODEM.
   - `TlvCodec`: 7-bit continuation varint TLV reader/builder & `0x7F` status parsing.
@@ -13,10 +19,9 @@ An **offline-first**, zero-network-permission Android companion app for **Honor 
   - System-bound `NotificationListenerService` + `BluetoothAclReceiver` wakeup + `connectGatt(autoConnect = false)` with mutex-guarded handshake and zero idle polling.
   - One-tap **Pause BLE Takeover (Yield to Stock App)** toggle to cleanly release GATT when switching back to the official Honor Health app.
 - **Google Health Material 3 UI**:
-  - **Today**: Concentric activity rings (Steps, Calories, Active Minutes), HR sparkline, SpO2 & elevation, TruSleep stage summary, latest workout card.
-  - **Trends**: 24-hour hourly step bar chart, continuous heart-rate curve, and TruSleep hypnogram timeline.
-  - **WatchFace Studio**: Live `27 01` hardware card (`286 × 482`, `productShape=2`) + interactive free-drag pixel `(X, Y)` custom photo watchface canvas previewer.
-  - **Device**: Model/firmware info, Find Band, Time Sync, Notification Listener shortcut, BLE yield switch, and activity goal sliders.
+  - **Home**. Activity rings, heart rate and blood oxygen previews, full-width HRV and sleep, and compact cards for calories, steps, exercise duration, estimated active hours, stress, and workout history. The calendar and adjacent-day controls are shared between home and detail screens.
+  - **WatchFace Studio**. A fixed preview with directly draggable widgets and six on/off chips. The clock has nine built-in styles, seven weight settings, and custom TTF import. Data widgets use the bundled Nunito rounded font under the SIL Open Font License. The editor also supports photo import, five color swatches and custom HEX colors, automatic inventory refresh, and offline MagicWF deployment.
+  - **Device**. Connection status and sync above a continuous list of settings. Notifications can be filtered by phone app. Weather uses a local entry and a persisted temperature unit. Time settings, Do Not Disturb, activity goals, and local export are available under More tools.
 
 ## Building & Testing
 
@@ -26,4 +31,4 @@ An **offline-first**, zero-network-permission Android companion app for **Honor 
    ```
 2. *(Optional)* To use a persistent local release/debug keystore, create `signing/keystore.properties` pointing to your `.p12` keystore (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Without `signing/keystore.properties`, Gradle automatically uses the standard Android debug keystore.
 
-> Note: v0.1.0 connects over an existing OS Bluetooth bond created with the band. Standalone first-time pairing (`01 13` / `01 0F` / `01 0E`) is planned for a future milestone.
+The verified connection uses an existing Android Bluetooth bond. Standalone first-time pairing and full offline setup still require device verification.

@@ -1,9 +1,6 @@
 package com.thrall.band.ui
 
 import android.graphics.BitmapFactory
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.Typeface
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +9,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
@@ -19,6 +17,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -29,7 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -41,11 +40,9 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,8 +76,6 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -91,7 +86,12 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.MagicWfInfoParsed
@@ -99,17 +99,20 @@ import com.thrall.band.ble.protocol.UploadProgress
 import com.thrall.band.ble.protocol.WatchFaceItemParsed
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.WatchFaceProjectEntity
-import com.thrall.band.watchface.BackdropPreset
 import com.thrall.band.watchface.MagicWfProjectSpec
 import com.thrall.band.watchface.RectSpec
+import com.thrall.band.watchface.WatchFaceClockRenderer
 import com.thrall.band.watchface.WatchFaceFontStyle
+import com.thrall.band.watchface.WatchFaceMetric
+import com.thrall.band.watchface.WatchFaceWidgetRenderer
+import com.thrall.band.watchface.clockWeightRange
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
-import com.thrall.band.watchface.gradientColors
-import com.thrall.band.watchface.previewClockX
-import com.thrall.band.watchface.previewClockY
+import com.thrall.band.watchface.defaultWatchFaceGradient
+import com.thrall.band.watchface.parseWatchFaceColor
+import com.thrall.band.watchface.watchFaceColorHex
+import com.thrall.band.watchface.roundedWatchFaceTypeface
 import java.io.File
 import java.util.UUID
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -205,7 +208,12 @@ private fun RectSpec.fitInside(canvasWidth: Int, canvasHeight: Int): RectSpec {
 
 private fun MagicWfProjectSpec.fitTo(width: Int, height: Int): MagicWfProjectSpec {
     val rect = if (timeRect.width == widthPx) timeRect.copy(width = width) else timeRect
-    return copy(widthPx = width, heightPx = height, timeRect = rect.fitInside(width, height))
+    return copy(
+        widthPx = width,
+        heightPx = height,
+        timeRect = rect.fitInside(width, height),
+        widgets = widgets.mapValues { (_, widget) -> widget.copy(rect = widget.rect.fitInside(width, height)) }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -233,6 +241,9 @@ internal fun WatchFaceStudioTab(
     val hwHeight = metadata.studioHeight
     val spec = state.spec
     val canEditAssets = !state.isImporting && !isDeployingWatchFace
+    var selectedMetric by rememberSaveable(spec.projectId) { mutableStateOf<WatchFaceMetric?>(null) }
+    val refresh by rememberUpdatedState(onRefreshWatchFaces)
+    LaunchedEffect(Unit) { refresh() }
     val editorRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -254,82 +265,98 @@ internal fun WatchFaceStudioTab(
         )
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        WatchFaceHardwareCard(metadata, installedWatchFaces, magicWfSlots, !isDeployingWatchFace, onRefreshWatchFaces)
-        WatchFaceManagementCard(
-            installedWatchFaces, magicWfSlots, !isDeployingWatchFace,
-            onApplyWatchFace, onDeleteWatchFace, onDeleteMagicWfSlot
-        )
-        StudioCard {
-            Row(
-                modifier = Modifier.bringIntoViewRequester(editorRequester),
-                verticalAlignment = Alignment.CenterVertically
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val previewHeight = minOf(maxHeight * 0.46f, 262.dp)
+        val previewWidth = minOf(previewHeight * (spec.widthPx.toFloat() / spec.heightPx), maxWidth - 32.dp)
+            .coerceAtLeast(1.dp)
+        Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("表盘编辑", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(
-                    onClick = { state.openProject(newProject(hwWidth, hwHeight)) },
-                    enabled = !state.isImporting
-                ) { Text("新建") }
-            }
-            LayoutPresets(spec) { state.spec = it }
-            WatchPreview(spec, state.assetRevision) { rect -> state.spec = state.spec.copy(timeRect = rect) }
-            val rect = spec.timeRect
-            Text(
-                "时间矩形: (${rect.x}, ${rect.y}, ${rect.width}, ${rect.height}) px",
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.labelMedium
-            )
-            Text(
-                "拖动时间框调整位置",
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            AssetControls(
-                spec = spec,
-                enabled = canEditAssets,
-                onPickBackground = { backgroundPicker.launch(arrayOf("image/*")) },
-                onPickForeground = { foregroundPicker.launch(arrayOf("image/png", "image/*")) },
-                onPickFont = { fontPicker.launch(arrayOf("*/*")) },
-                onChange = { state.spec = it }
-            )
-            if (state.isImporting) StudioHint("正在导入素材")
-            if (state.importError) Text("素材导入失败，请检查文件格式", color = MaterialTheme.colorScheme.error)
-            StyleControls(spec) { state.spec = it }
-            UploadStatus(uploadProgress, isDeployingWatchFace)
-            DeployActions(
-                canSave = !state.isImporting,
-                canDeploy = canEditAssets,
-                onSave = { onSaveWatchFaceProject(state.spec) },
-                onDeploy = {
-                    val updatedSpec = state.prepareUpload(state.spec)
-                    state.spec = updatedSpec
-                    onDeployWatchFaceProject(updatedSpec)
+                WatchPreview(
+                    spec, state.assetRevision, selectedMetric, Modifier.width(previewWidth),
+                    onSelect = { selectedMetric = it }
+                ) { metric, rect ->
+                    val current = state.spec
+                    state.spec = if (metric == null) current.copy(timeRect = rect)
+                    else current.withWidget(metric, current.widget(metric).copy(rect = rect))
                 }
-            )
-        }
-        ProjectLibrary(
-            projects = watchFaceProjects,
-            canLoad = !state.isImporting,
-            canDeploy = canEditAssets,
-            onLoad = { project ->
-                state.openProject(project.fitTo(hwWidth, hwHeight))
-                scope.launch { editorRequester.bringIntoView() }
-            },
-            onDeploy = { project ->
-                val updatedSpec = state.prepareUpload(project)
-                if (state.spec == project) state.spec = updatedSpec
-                onDeployWatchFaceProject(updatedSpec)
-            },
-            onDelete = { projectId ->
-                if (state.spec.projectId == projectId) state.openProject(newProject(hwWidth, hwHeight))
-                onDeleteWatchFaceProject(projectId)
+                Text(
+                    "点选或拖动预览中的组件",
+                    Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-        )
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                StudioCard {
+                    Row(
+                        modifier = Modifier.bringIntoViewRequester(editorRequester),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("表盘编辑", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        TextButton(
+                            onClick = { state.openProject(newProject(hwWidth, hwHeight)) },
+                            enabled = !state.isImporting
+                        ) { Text("新建") }
+                    }
+                    WidgetControls(spec, onSelect = { selectedMetric = it }) { metric, enabled ->
+                        val current = state.spec
+                        state.spec = current.withWidget(metric, current.widget(metric).copy(enabled = enabled))
+                        if (enabled || selectedMetric == metric) selectedMetric = if (enabled) metric else null
+                    }
+                    AssetControls(
+                        spec = spec,
+                        enabled = canEditAssets,
+                        onPickBackground = { backgroundPicker.launch(arrayOf("image/*")) },
+                        onPickForeground = { foregroundPicker.launch(arrayOf("image/png", "image/*")) },
+                        onPickFont = { fontPicker.launch(arrayOf("*/*")) },
+                        onChange = { state.spec = it }
+                    )
+                    if (state.isImporting) StudioHint("正在导入素材")
+                    if (state.importError) Text("素材导入失败，请检查文件格式", color = MaterialTheme.colorScheme.error)
+                    StyleControls(spec) { state.spec = it }
+                    UploadStatus(uploadProgress, isDeployingWatchFace)
+                    DeployActions(
+                        canSave = !state.isImporting,
+                        canDeploy = canEditAssets,
+                        onSave = { onSaveWatchFaceProject(state.spec) },
+                        onDeploy = {
+                            val updatedSpec = state.prepareUpload(state.spec)
+                            state.spec = updatedSpec
+                            onDeployWatchFaceProject(updatedSpec)
+                        }
+                    )
+                }
+                WatchFaceManagementCard(
+                    installedWatchFaces, magicWfSlots, !isDeployingWatchFace, onRefreshWatchFaces,
+                    onApplyWatchFace, onDeleteWatchFace, onDeleteMagicWfSlot
+                )
+                ProjectLibrary(
+                    projects = watchFaceProjects,
+                    canLoad = !state.isImporting,
+                    canDeploy = canEditAssets,
+                    onLoad = { project ->
+                        state.openProject(project.fitTo(hwWidth, hwHeight))
+                        scope.launch { editorRequester.bringIntoView() }
+                    },
+                    onDeploy = { project ->
+                        val updatedSpec = state.prepareUpload(project)
+                        if (state.spec == project) state.spec = updatedSpec
+                        onDeployWatchFaceProject(updatedSpec)
+                    },
+                    onDelete = { projectId ->
+                        if (state.spec.projectId == projectId) state.openProject(newProject(hwWidth, hwHeight))
+                        onDeleteWatchFaceProject(projectId)
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -350,50 +377,22 @@ private fun StudioCard(content: @Composable ColumnScope.() -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WatchFaceHardwareCard(
-    metadata: DeviceMetadataUiState,
-    faces: List<WatchFaceItemParsed>,
-    slots: MagicWfInfoParsed?,
-    enabled: Boolean,
-    onRefresh: () -> Unit
-) {
-    StudioCard {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Watch, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text("表盘硬件参数", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            FilledTonalButton(onClick = onRefresh, enabled = enabled) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("刷新表盘", Modifier.padding(start = 4.dp))
-            }
-        }
-        Text(
-            "${metadata.studioWidth} × ${metadata.studioHeight} px",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold
-        )
-        val installedCount = if (faces.isEmpty()) metadata.installedWatchFaceCount else faces.size
-        val slotCount = slots?.let { "${it.entries.size} / ${it.maxBg}" } ?: "待刷新"
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            StudioBadge("形状码 ${metadata.watchFaceShape}")
-            StudioBadge("相册槽位 ${metadata.watchFaceAlbumSlots}")
-            StudioBadge("已安装 $installedCount")
-            StudioBadge("MagicWF $slotCount")
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 private fun WatchFaceManagementCard(
     faces: List<WatchFaceItemParsed>,
     slots: MagicWfInfoParsed?,
     enabled: Boolean,
+    onRefresh: () -> Unit,
     onApply: (String, String) -> Unit,
     onDeleteFace: (String, String) -> Unit,
     onDeleteSlot: (String) -> Unit
 ) {
     StudioCard {
-        Text("已装表盘", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("已装表盘", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            IconButton(onClick = onRefresh, enabled = enabled) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "刷新表盘")
+            }
+        }
         if (faces.isEmpty()) StudioHint("暂无列表，刷新后查看")
         faces.forEachIndexed { index, face ->
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -460,85 +459,92 @@ private fun StudioHint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LayoutPresets(spec: MagicWfProjectSpec, onChange: (MagicWfProjectSpec) -> Unit) {
-    val (hwWidth, hwHeight) = spec.widthPx to spec.heightPx
-    val classic = RectSpec(0, 54, hwWidth, 70).fitInside(hwWidth, hwHeight)
-    val free = RectSpec(16, 92, (hwWidth - 32).coerceAtLeast(160), 70).fitInside(hwWidth, hwHeight)
-    val depth = RectSpec(0, 358, hwWidth, 70).fitInside(hwWidth, hwHeight)
+private fun WidgetControls(
+    spec: MagicWfProjectSpec,
+    onSelect: (WatchFaceMetric?) -> Unit,
+    onToggle: (WatchFaceMetric, Boolean) -> Unit
+) {
+    Text("数据组件", style = MaterialTheme.typography.titleMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
-            selected = spec.timeRect == classic && !spec.depthEnabled && !spec.useSyntheticDepthMask,
-            onClick = { onChange(spec.copy(timeRect = classic, depthEnabled = false, useSyntheticDepthMask = false)) },
-            label = { Text("经典顶部") }
-        )
-        FilterChip(
-            selected = spec.timeRect == free && !spec.depthEnabled,
-            onClick = { onChange(spec.copy(timeRect = free, depthEnabled = false)) },
-            label = { Text("自由坐标(D2)") }
-        )
-        FilterChip(
-            selected = spec.timeRect == depth && spec.depthEnabled && spec.useSyntheticDepthMask && spec.showShadow,
-            onClick = {
-                onChange(spec.copy(timeRect = depth, depthEnabled = true, useSyntheticDepthMask = true, showShadow = true))
-            },
-            label = { Text("景深实测(D4)") }
-        )
+        FilterChip(selected = true, onClick = { onSelect(null) }, label = { Text("时间") })
+        for (metric in WatchFaceMetric.entries) {
+            val enabled = spec.widget(metric).enabled
+            FilterChip(
+                selected = enabled,
+                onClick = { onToggle(metric, !enabled) },
+                label = { Text(metric.label) },
+                modifier = Modifier.semantics {
+                    if (enabled) customActions = listOf(CustomAccessibilityAction("定位${metric.label}") {
+                        onSelect(metric)
+                        true
+                    })
+                }
+            )
+        }
     }
 }
 
+private data class PreviewTarget(val metric: WatchFaceMetric?, val rect: RectSpec)
+
 @Composable
-private fun ColumnScope.WatchPreview(
+private fun WatchPreview(
     spec: MagicWfProjectSpec,
     assetRevision: Int,
-    onMove: (RectSpec) -> Unit
+    selected: WatchFaceMetric?,
+    modifier: Modifier,
+    onSelect: (WatchFaceMetric?) -> Unit,
+    onMove: (WatchFaceMetric?, RectSpec) -> Unit
 ) {
     val background = remember(spec.bgImagePath, assetRevision) { readBitmap(spec.bgImagePath) }
     val foreground = remember(spec.foregroundImagePath, assetRevision) { readBitmap(spec.foregroundImagePath) }
-    val typeface = remember(spec.customFontPath, spec.fontStyle, assetRevision) { previewTypeface(spec) }
-    val rect = spec.timeRect
-    val clock = remember(typeface, rect.height, spec.fontScaleSp, spec.fontColorArgb, spec.showShadow) {
-        PreviewClock(spec, typeface)
+    val assets = LocalContext.current.assets
+    val clock = remember(
+        assets, spec.customFontPath, spec.fontStyle, spec.timeRect.height, spec.fontScaleSp,
+        spec.fontColorArgb, spec.showShadow, spec.fontWeightOffset, assetRevision
+    ) {
+        WatchFaceClockRenderer(spec, assets)
     }
-    val clockX = previewClockX(spec, clock.digitWidth * 4 + clock.colonWidth).roundToInt().toFloat()
-    val clockY = previewClockY(spec, clock.height).roundToInt().toFloat()
-    val shape = RoundedCornerShape(30.dp)
+    val roundedTypeface = remember(assets) { roundedWatchFaceTypeface(assets) }
+    val enabledMetrics = spec.widgets.filterValues { it.enabled }.keys
+    val widgets = remember(spec.widthPx, spec.heightPx, enabledMetrics, spec.fontColorArgb, spec.showShadow, roundedTypeface) {
+        WatchFaceWidgetRenderer(spec, roundedTypeface)
+    }
+    val targets = buildList {
+        add(PreviewTarget(null, spec.timeRect))
+        for (metric in WatchFaceMetric.entries) {
+            if (metric in enabledMetrics) add(PreviewTarget(metric, spec.widget(metric).rect))
+        }
+    }
+    val selectedRect = targets.firstOrNull { it.metric == selected }?.rect ?: spec.timeRect
+    val shape = RoundedCornerShape(22.dp)
     Box(
-        modifier = Modifier
-            .align(Alignment.CenterHorizontally)
-            .widthIn(max = 216.dp)
-            .fillMaxWidth()
+        modifier = modifier
+            .semantics { contentDescription = "表盘预览" }
             .aspectRatio(spec.widthPx.toFloat() / spec.heightPx)
             .clip(shape)
             .background(Color.Black)
             .border(2.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .dragTimeRect(spec, onMove)
+            .dragPreviewRect(spec, targets, onSelect, onMove)
     ) {
         PreviewBackground(spec, background)
-        val archCenter = clockX + clock.digitWidth * 2.5f + clock.colonWidth
-        val archCrest = clockY + clock.height * 0.64f
-        if (!spec.depthEnabled) PreviewForeground(spec, foreground, archCenter, archCrest)
+        if (!spec.depthEnabled) PreviewForeground(foreground)
         Canvas(Modifier.matchParentSize()) {
             scale(size.width / spec.widthPx, size.height / spec.heightPx, pivot = Offset.Zero) {
                 drawIntoCanvas { canvas ->
-                    var x = clockX
-                    for (char in "10:08") {
-                        val glyphWidth = if (char == ':') clock.colonWidth else clock.digitWidth
-                        val text = char.toString()
-                        val left = x + (glyphWidth - clock.paint.measureText(text)) / 2f
-                        canvas.nativeCanvas.drawText(text, left, clockY + clock.baseline, clock.paint)
-                        x += glyphWidth
-                    }
+                    clock.drawPreview(canvas.nativeCanvas, spec)
+                    widgets.drawPreview(canvas.nativeCanvas, spec)
                 }
             }
         }
-        if (spec.depthEnabled) PreviewForeground(spec, foreground, archCenter, archCrest)
+        if (spec.depthEnabled) PreviewForeground(foreground)
         Canvas(Modifier.matchParentSize()) {
             val scaleX = size.width / spec.widthPx
             val scaleY = size.height / spec.heightPx
-            val topLeft = Offset(rect.x * scaleX, rect.y * scaleY)
-            val rectSize = Size(rect.width * scaleX, rect.height * scaleY)
+            val topLeft = Offset(selectedRect.x * scaleX, selectedRect.y * scaleY)
+            val rectSize = Size(selectedRect.width * scaleX, selectedRect.height * scaleY)
             drawRect(Color.Black.copy(alpha = 0.35f), topLeft, rectSize, style = Stroke(2.dp.toPx()))
             drawRect(Color.White.copy(alpha = 0.65f), topLeft, rectSize, style = Stroke(1.dp.toPx()))
         }
@@ -546,29 +552,37 @@ private fun ColumnScope.WatchPreview(
 }
 
 @Composable
-private fun Modifier.dragTimeRect(spec: MagicWfProjectSpec, onMove: (RectSpec) -> Unit): Modifier {
-    val rect by rememberUpdatedState(spec.timeRect)
+private fun Modifier.dragPreviewRect(
+    spec: MagicWfProjectSpec,
+    targets: List<PreviewTarget>,
+    onSelect: (WatchFaceMetric?) -> Unit,
+    onMove: (WatchFaceMetric?, RectSpec) -> Unit
+): Modifier {
+    val currentTargets by rememberUpdatedState(targets)
+    val select by rememberUpdatedState(onSelect)
     val moveRect by rememberUpdatedState(onMove)
     val width = spec.widthPx
     val height = spec.heightPx
-    return pointerInput(spec.projectId, width, height, spec.timeRect.width, spec.timeRect.height) {
+    return pointerInput(spec.projectId, width, height) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val scaleX = width.toFloat() / size.width.coerceAtLeast(1)
             val scaleY = height.toFloat() / size.height.coerceAtLeast(1)
-            val start = rect
             val touchX = down.position.x * scaleX
             val touchY = down.position.y * scaleY
-            if (touchX < start.x || touchX > start.x + start.width ||
-                touchY < start.y || touchY > start.y + start.height
-            ) return@awaitEachGesture
+            val target = currentTargets.lastOrNull { (_, rect) ->
+                touchX >= rect.x && touchX < rect.x + rect.width &&
+                    touchY >= rect.y && touchY < rect.y + rect.height
+            } ?: return@awaitEachGesture
+            val start = target.rect
+            select(target.metric)
 
             var x = start.x.toFloat()
             var y = start.y.toFloat()
             fun move(delta: Offset) {
                 x = (x + delta.x * scaleX).coerceIn(0f, (width - start.width).toFloat())
                 y = (y + delta.y * scaleY).coerceIn(0f, (height - start.height).toFloat())
-                moveRect(start.copy(x = x.roundToInt(), y = y.roundToInt()))
+                moveRect(target.metric, start.copy(x = x.roundToInt(), y = y.roundToInt()))
             }
             val dragStart = awaitTouchSlopOrCancellation(down.id) { change, overSlop ->
                 change.consume()
@@ -593,7 +607,7 @@ private fun BoxScope.PreviewBackground(spec: MagicWfProjectSpec, bitmap: ImageBi
         if (bitmap != null) {
             Image(bitmap, contentDescription = null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         } else {
-            val (top, bottom) = spec.backdropPreset.gradientColors()
+            val (top, bottom) = defaultWatchFaceGradient
             Canvas(Modifier.matchParentSize()) {
                 drawRect(
                     Brush.linearGradient(
@@ -614,34 +628,11 @@ private fun BoxScope.PreviewBackground(spec: MagicWfProjectSpec, bitmap: ImageBi
     }
 }
 
+
 @Composable
-private fun BoxScope.PreviewForeground(
-    spec: MagicWfProjectSpec,
-    foreground: ImageBitmap?,
-    centerPx: Float,
-    crestPx: Float
-) {
+private fun BoxScope.PreviewForeground(foreground: ImageBitmap?) {
     if (foreground != null) {
         Image(foreground, contentDescription = null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-    } else if (spec.useSyntheticDepthMask || spec.depthEnabled) {
-        Canvas(Modifier.matchParentSize()) {
-            val center = centerPx.coerceIn(0f, (spec.widthPx - 1).toFloat()) * size.width / spec.widthPx
-            val crest = crestPx.coerceIn(0f, (spec.heightPx - 1).toFloat()) * size.height / spec.heightPx
-            val halfWidth = (spec.widthPx * 0.42f).coerceAtLeast(1f) * size.width / spec.widthPx
-            val edge = Path().apply {
-                moveTo(center - halfWidth, size.height)
-                quadraticTo(center - halfWidth * 0.45f, crest, center, crest)
-                quadraticTo(center + halfWidth * 0.45f, crest, center + halfWidth, size.height)
-            }
-            drawPath(
-                Path().apply {
-                    addPath(edge)
-                    close()
-                },
-                Brush.verticalGradient(listOf(Color(0xEB1E776E), Color(0xF0182634)), crest, size.height)
-            )
-            drawPath(edge, Color(0xF583E6C6), style = Stroke(2f * size.width / spec.widthPx))
-        }
     }
 }
 
@@ -650,53 +641,6 @@ private fun readBitmap(path: String?, sampleSize: Int = 1): ImageBitmap? = runCa
     val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
     BitmapFactory.decodeFile(file.path, options)?.asImageBitmap()
 }.getOrNull()
-
-private fun previewTypeface(spec: MagicWfProjectSpec): Typeface {
-    val custom = runCatching {
-        spec.customFontPath?.let(::File)?.takeIf { it.isFile }?.let { Typeface.createFromFile(it) }
-    }.getOrNull()
-    return custom ?: when (spec.fontStyle) {
-        WatchFaceFontStyle.ROUND_SANS -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        WatchFaceFontStyle.SERIF_EDITORIAL -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        WatchFaceFontStyle.MONO_TECH -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        WatchFaceFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
-    }
-}
-
-private class PreviewClock(spec: MagicWfProjectSpec, font: Typeface) {
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-        typeface = font
-        textSize = spec.fontScaleSp.coerceIn(22f, (spec.timeRect.height * 0.92f).coerceAtLeast(28f))
-        color = spec.fontColorArgb
-        if (spec.showShadow) setShadowLayer(3f, 0f, 2f, 0xB3000000.toInt())
-    }
-    val digitWidth: Int
-    val colonWidth: Int
-    val height: Int
-    val baseline: Float
-
-    init {
-        val padding = if (spec.showShadow) 6 else 1
-        val bounds = Rect()
-        var top = 0
-        var bottom = 0
-        var widestDigit = 0f
-        var colon = 0f
-        for (char in "0123456789:") {
-            val text = char.toString()
-            val advance = paint.measureText(text)
-            paint.getTextBounds(text, 0, 1, bounds)
-            val width = maxOf(advance, advance - bounds.left * 2f, bounds.right * 2f - advance)
-            if (char == ':') colon = width else widestDigit = maxOf(widestDigit, width)
-            top = minOf(top, bounds.top)
-            bottom = maxOf(bottom, bounds.bottom)
-        }
-        digitWidth = ceil(widestDigit).toInt() + padding * 2
-        colonWidth = ceil(colon).toInt() + padding * 2
-        height = (bottom - top).coerceAtLeast(1) + padding * 2
-        baseline = (padding - top).toFloat()
-    }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -715,7 +659,7 @@ private fun AssetControls(
             Text("导入背景图", Modifier.padding(start = 6.dp))
         }
         OutlinedButton(onClick = onPickForeground, enabled = enabled) { Text("导入前景镂空 PNG") }
-        OutlinedButton(onClick = onPickFont, enabled = enabled) { Text("导入 TTF 字体") }
+        OutlinedButton(onClick = onPickFont, enabled = enabled) { Text("导入时间字体（TTF）") }
     }
     if (spec.bgImagePath != null || spec.foregroundImagePath != null || spec.customFontPath != null) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -744,26 +688,12 @@ private fun AssetControls(
     }
 }
 
-private val fontStyles = listOf(
-    WatchFaceFontStyle.ROUND_SANS to "圆体",
-    WatchFaceFontStyle.SERIF_EDITORIAL to "衬线",
-    WatchFaceFontStyle.MONO_TECH to "等宽",
-    WatchFaceFontStyle.CONDENSED_BOLD to "紧凑"
-)
-
-private val backdrops = listOf(
-    BackdropPreset.OCEAN_NIGHT to "深海夜色",
-    BackdropPreset.SUNSET_GLOW to "落日流光",
-    BackdropPreset.FOREST_MIST to "森野薄雾",
-    BackdropPreset.CARBON_MINIMAL to "极简碳黑"
-)
-
 private val fontColors = listOf(
-    0xFFFFFFFF.toInt() to "纯白",
-    0xFF71CAFF.toInt() to "晴空蓝",
-    0xFFFF9163.toInt() to "活力橙",
-    0xFF65E0C0.toInt() to "松石绿",
-    0xFFFFD166.toInt() to "琥珀金"
+    0xFFFFFFFF.toInt(),
+    0xFF71CAFF.toInt(),
+    0xFFFF9163.toInt(),
+    0xFF65E0C0.toInt(),
+    0xFFFFD166.toInt()
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -778,41 +708,30 @@ private fun StyleControls(spec: MagicWfProjectSpec, onChange: (MagicWfProjectSpe
         singleLine = true
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("字体", style = MaterialTheme.typography.labelLarge)
+        Text("时间字体", style = MaterialTheme.typography.labelLarge)
         if (spec.customFontPath != null) StudioBadge("自定义 TTF", emphasized = true)
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        fontStyles.forEach { (style, label) ->
+        WatchFaceFontStyle.entries.forEach { style ->
             FilterChip(
                 selected = spec.customFontPath == null && spec.fontStyle == style,
                 onClick = { onChange(spec.copy(fontStyle = style, customFontPath = null)) },
-                label = { Text(label) }
+                label = { Text(style.label) }
             )
         }
     }
-    Text("背景主题", style = MaterialTheme.typography.labelLarge)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        backdrops.forEach { (preset, label) ->
-            val (top, bottom) = preset.gradientColors()
-            FilterChip(
-                selected = spec.bgImagePath == null && spec.backdropPreset == preset,
-                onClick = { onChange(spec.copy(backdropPreset = preset, bgImagePath = null)) },
-                label = { Text(label) },
-                leadingIcon = { Swatch(Brush.linearGradient(listOf(Color(top), Color(bottom)))) }
-            )
-        }
+    val weightLabel = when {
+        spec.fontWeightOffset < 0 -> "细 ${-spec.fontWeightOffset}"
+        spec.fontWeightOffset > 0 -> "粗 ${spec.fontWeightOffset}"
+        else -> "默认"
     }
-    Text("字体颜色", style = MaterialTheme.typography.labelLarge)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        fontColors.forEach { (color, label) ->
-            FilterChip(
-                selected = spec.fontColorArgb == color,
-                onClick = { onChange(spec.copy(fontColorArgb = color)) },
-                label = { Text(label) },
-                leadingIcon = { Swatch(SolidColor(Color(color))) }
-            )
-        }
-    }
+    StudioSlider(
+        "时间字体粗细  $weightLabel",
+        spec.fontWeightOffset.toFloat(),
+        clockWeightRange.first.toFloat()..clockWeightRange.last.toFloat(),
+        steps = 5
+    ) { onChange(spec.copy(fontWeightOffset = it.roundToInt())) }
+    ThemeColors(spec) { onChange(spec.copy(fontColorArgb = it)) }
     Text("时间对齐", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("居左", "居中", "居右").forEachIndexed { align, label ->
@@ -823,7 +742,7 @@ private fun StyleControls(spec: MagicWfProjectSpec, onChange: (MagicWfProjectSpe
             )
         }
     }
-    StudioSlider("字体大小  ${spec.fontScaleSp.roundToInt()} sp", spec.fontScaleSp, 28f..64f) {
+    StudioSlider("时间字号  ${spec.fontScaleSp.roundToInt()} sp", spec.fontScaleSp, 28f..64f) {
         onChange(spec.copy(fontScaleSp = it))
     }
     val widthRange = minOf(140, spec.widthPx).toFloat()..spec.widthPx.toFloat()
@@ -835,16 +754,13 @@ private fun StyleControls(spec: MagicWfProjectSpec, onChange: (MagicWfProjectSpe
         onChange(spec.copy(blurRadius = it.roundToInt()))
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
-            selected = spec.depthEnabled,
-            onClick = { onChange(spec.copy(depthEnabled = !spec.depthEnabled)) },
-            label = { Text("前景景深遮挡") }
-        )
-        FilterChip(
-            selected = spec.useSyntheticDepthMask,
-            onClick = { onChange(spec.copy(useSyntheticDepthMask = !spec.useSyntheticDepthMask)) },
-            label = { Text("内置几何景深测试图") }
-        )
+        if (spec.foregroundImagePath != null) {
+            FilterChip(
+                selected = spec.depthEnabled,
+                onClick = { onChange(spec.copy(depthEnabled = !spec.depthEnabled)) },
+                label = { Text("前景景深遮挡") }
+            )
+        }
         FilterChip(
             selected = spec.showShadow,
             onClick = { onChange(spec.copy(showShadow = !spec.showShadow)) },
@@ -854,12 +770,62 @@ private fun StyleControls(spec: MagicWfProjectSpec, onChange: (MagicWfProjectSpe
 }
 
 @Composable
-private fun Swatch(brush: Brush) {
-    Box(
-        Modifier.size(16.dp)
-            .background(brush, CircleShape)
-            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-    )
+private fun ThemeColors(spec: MagicWfProjectSpec, onColorChange: (Int) -> Unit) {
+    val currentHex = watchFaceColorHex(spec.fontColorArgb)
+    var input by rememberSaveable(spec.projectId, currentHex) {
+        mutableStateOf(if (spec.fontColorArgb in fontColors) "" else currentHex)
+    }
+    var invalid by rememberSaveable(spec.projectId, currentHex) { mutableStateOf(false) }
+    Text("主题颜色", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (color in fontColors) {
+            val selected = spec.fontColorArgb == color
+            Box(
+                modifier = Modifier.size(44.dp).clip(CircleShape)
+                    .selectable(selected, role = Role.RadioButton, onClick = {
+                        input = ""
+                        invalid = false
+                        onColorChange(color)
+                    })
+                    .semantics { contentDescription = watchFaceColorHex(color) },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier.size(34.dp)
+                        .border(
+                            if (selected) 2.dp else 1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            CircleShape
+                        )
+                        .padding(4.dp)
+                        .background(Color(color), CircleShape)
+                )
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = input,
+            onValueChange = { input = it.take(16); invalid = false },
+            modifier = Modifier.weight(1f),
+            label = { Text("自定义 HEX") },
+            placeholder = { Text("#RRGGBB") },
+            singleLine = true,
+            isError = invalid
+        )
+        OutlinedButton(
+            onClick = {
+                val color = parseWatchFaceColor(input)
+                invalid = color == null
+                if (color != null) {
+                    input = watchFaceColorHex(color)
+                    onColorChange(color)
+                }
+            },
+            enabled = input.isNotBlank()
+        ) { Text("应用") }
+    }
+    if (invalid) Text("请输入六位十六进制颜色，例如 #65E0C0", color = MaterialTheme.colorScheme.error)
 }
 
 @Composable
@@ -867,12 +833,13 @@ private fun StudioSlider(
     label: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    steps: Int = 0,
     onChange: (Float) -> Unit
 ) {
     Column {
         Text(label, style = MaterialTheme.typography.labelLarge)
         if (range.start < range.endInclusive) {
-            Slider(value = value.coerceIn(range), onValueChange = onChange, valueRange = range)
+            Slider(value = value.coerceIn(range), onValueChange = onChange, valueRange = range, steps = steps)
         }
     }
 }

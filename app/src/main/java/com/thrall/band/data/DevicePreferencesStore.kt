@@ -36,7 +36,21 @@ data class DeviceMetadataUiState(
     val weatherLowC: Int = 16,
     val weatherHighC: Int = 26,
     val weatherFahrenheit: Boolean = false,
-    val weatherAqi: Int = 45
+    val weatherAqi: Int = 45,
+    val activityRemindEnabled: Boolean = false,
+    val continuousHrEnabled: Boolean = true,
+    val periodicSpo2Enabled: Boolean = true,
+    val sciSleepEnabled: Boolean = true,
+    val hrvAutoDetectEnabled: Boolean = true,
+    val dndEnabled: Boolean = false,
+    val disconnectReminder: Boolean? = null,
+    val stressMonitoring: Boolean? = null,
+    val smartHeartRate: Boolean? = null,
+    val heartHighAlert: Int? = null,
+    val heartLowAlert: Int? = null,
+    val scheduleEnabled: Boolean? = null,
+    val weatherPushEnabled: Boolean = true,
+    val weatherUpdatedSec: Long = 0
 )
 
 class DevicePreferencesStore(context: Context) {
@@ -75,8 +89,25 @@ class DevicePreferencesStore(context: Context) {
         weatherLowC = prefs.getInt("weather_low_c", 16),
         weatherHighC = prefs.getInt("weather_high_c", 26),
         weatherFahrenheit = prefs.getBoolean("weather_f", false),
-        weatherAqi = prefs.getInt("weather_aqi", 45)
+        weatherAqi = prefs.getInt("weather_aqi", 45),
+        activityRemindEnabled = prefs.getBoolean("activity_remind_enabled", false),
+        continuousHrEnabled = prefs.getBoolean("continuous_hr_enabled", true),
+        periodicSpo2Enabled = prefs.getBoolean("periodic_spo2_enabled", true),
+        sciSleepEnabled = prefs.getBoolean("sci_sleep_enabled", true),
+        hrvAutoDetectEnabled = prefs.getBoolean("hrv_auto_detect_enabled", true),
+        dndEnabled = prefs.getBoolean("dnd_enabled", false),
+        disconnectReminder = readOptionalFlag("disconnect_reminder"),
+        stressMonitoring = readOptionalFlag("stress_monitoring"),
+        smartHeartRate = readOptionalFlag("smart_hr"),
+        heartHighAlert = prefs.getInt("heart_high_alert", -1).takeIf { it >= 0 },
+        heartLowAlert = prefs.getInt("heart_low_alert", -1).takeIf { it >= 0 },
+        scheduleEnabled = readOptionalFlag("schedule_enabled"),
+        weatherPushEnabled = prefs.getBoolean("weather_push_enabled", true),
+        weatherUpdatedSec = prefs.getLong("weather_updated_sec", 0)
     )
+
+    private fun readOptionalFlag(key: String): Boolean? =
+        prefs.getInt(key, -1).takeIf { it >= 0 }?.let { it != 0 }
 
     @Synchronized
     fun update(transform: (DeviceMetadataUiState) -> DeviceMetadataUiState) {
@@ -113,7 +144,27 @@ class DevicePreferencesStore(context: Context) {
             putInt("weather_high_c", next.weatherHighC)
             putBoolean("weather_f", next.weatherFahrenheit)
             putInt("weather_aqi", next.weatherAqi)
+            putBoolean("activity_remind_enabled", next.activityRemindEnabled)
+            putBoolean("continuous_hr_enabled", next.continuousHrEnabled)
+            putBoolean("periodic_spo2_enabled", next.periodicSpo2Enabled)
+            putBoolean("sci_sleep_enabled", next.sciSleepEnabled)
+            putBoolean("hrv_auto_detect_enabled", next.hrvAutoDetectEnabled)
+            putBoolean("dnd_enabled", next.dndEnabled)
+            putInt("disconnect_reminder", next.disconnectReminder.toStoredFlag())
+            putInt("stress_monitoring", next.stressMonitoring.toStoredFlag())
+            putInt("smart_hr", next.smartHeartRate.toStoredFlag())
+            putInt("heart_high_alert", next.heartHighAlert ?: -1)
+            putInt("heart_low_alert", next.heartLowAlert ?: -1)
+            putInt("schedule_enabled", next.scheduleEnabled.toStoredFlag())
+            putBoolean("weather_push_enabled", next.weatherPushEnabled)
+            putLong("weather_updated_sec", next.weatherUpdatedSec)
         }.apply()
         _state.value = next
     }
+}
+
+private fun Boolean?.toStoredFlag(): Int = when (this) {
+    true -> 1
+    false -> 0
+    null -> -1
 }
