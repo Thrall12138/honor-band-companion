@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
@@ -50,9 +51,9 @@ import kotlin.math.roundToInt
 
 internal data class AlarmEditResult(val read: AlarmListRead, val message: String, val saved: Boolean = false)
 
-class BandRepository(
-    private val database: AppDatabase,
-    private val dao: BandDao,
+@OptIn(ExperimentalCoroutinesApi::class)
+class BandRepository internal constructor(
+    private val profiles: HealthProfileDatabases,
     private val watchFaceDao: WatchFaceDao,
     private val connectionManager: BandConnectionManager,
     private val uploadEngine: CommonUploadEngine,
@@ -78,17 +79,23 @@ class BandRepository(
     private val findBandCommands = Mutex()
     private val weatherOperations = Mutex()
     private val clockWrites = Mutex()
+    internal suspend fun currentHealthDatabase(): AppDatabase = profiles.forTarget(connectionManager.target.value)
+
+    private fun <T> observeHealth(read: (BandDao) -> Flow<T>): Flow<T> =
+        connectionManager.target.flatMapLatest { address -> read(profiles.forTarget(address).bandDao()) }
 
     fun observeWatchFaceProjects(): Flow<List<WatchFaceProjectEntity>> = watchFaceDao.observeAllProjects()
-    fun observeWorkoutDetailPoints(recordId: Int): Flow<List<WorkoutDetailPointEntity>> = dao.observeWorkoutDetailPoints(recordId)
-    fun observeWorkoutPaces(recordId: Int): Flow<List<WorkoutPaceEntity>> = dao.observeWorkoutPaces(recordId)
-    fun observeWorkoutRecovery(workout: WorkoutSummaryEntity): Flow<WorkoutRecoveryEntity?> =
+    fun observeWorkoutDetailPoints(recordId: Int): Flow<List<WorkoutDetailPointEntity>> =
+        observeHealth { it.observeWorkoutDetailPoints(recordId) }
+    fun observeWorkoutPaces(recordId: Int): Flow<List<WorkoutPaceEntity>> =
+        observeHealth { it.observeWorkoutPaces(recordId) }
+    fun observeWorkoutRecovery(workout: WorkoutSummaryEntity): Flow<WorkoutRecoveryEntity?> = observeHealth { dao ->
         dao.observeWorkoutRecovery(
             workout.recordId, workout.startEpochSec, workout.startEpochSec + workout.durationSec + 600
         )
+    }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    internal fun observeHealthDay(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Flow<HealthDay> {
+    internal fun observeHealthDay(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Flow<HealthDay> = observeHealth { dao ->
         val window = HealthDayWindow(date, zone)
         val start = window.startSec
         val end = window.endSec
@@ -109,9 +116,9 @@ class BandRepository(
             if (session == null) flowOf(null to emptyList())
             else dao.observeSleepSegments(session.sessionDaySec).map { session to it }
         }
-        return combine(measurements, sleep) { day, (session, segments) ->
+        combine(measurements, sleep) { day, (session, segments) ->
             day.copy(sleep = session, sleepSegments = segments)
-        }
+        }.onStart { emit(HealthDay(date)) }
     }
 
     suspend fun syncGoalsToBand(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int): Boolean {
@@ -124,9 +131,11 @@ class BandRepository(
     }
 
     suspend fun buildOfflineBackupJson(): String {
+        val database = currentHealthDatabase()
+        val dao = database.bandDao()
         val metadata = metadataState.value
-        return HealthDataExporter.toJson(
-            OfflineHealthBackup(
+        return database.withTransaction {
+            HealthDataExporter.toJson(OfflineHealthBackup(
                 exportedAtEpochSec = System.currentTimeMillis() / 1_000L,
                 model = metadata.model,
                 firmwareVersion = metadata.firmwareVersion,
@@ -140,12 +149,12 @@ class BandRepository(
                 workoutPaces = dao.getAllWorkoutPaces(),
                 workoutDetailPoints = dao.getAllWorkoutDetailPoints(),
                 workoutRecovery = dao.getAllWorkoutRecovery()
-            )
-        )
+            ))
+        }
     }
 
     suspend fun buildDailySummaryCsv(): String =
-        HealthDataExporter.dailySummariesToCsv(dao.getAllDailySummaries())
+        HealthDataExporter.dailySummariesToCsv(currentHealthDatabase().bandDao().getAllDailySummaries())
 
     suspend fun stopFindPhoneRing(): Boolean = dailyToolsBridge.stopFindPhoneRinging()
 
@@ -548,7 +557,26 @@ class BandRepository(
             }
     }
 
+    internal suspend fun checkForegroundSteps(session: BandSession): ForegroundStepPull {
+        val dao = profiles.forTarget(session.deviceKey).bandDao()
+        val now = Instant.now()
+        val confirmed = dao.syncCursor(session.deviceKey, SyncDataset.MOTION.name)
+        if (foregroundStepPull(confirmed, now.epochSecond, null, null) == ForegroundStepPull.RECENT) {
+            return ForegroundStepPull.RECENT
+        }
+        val zone = ZoneId.systemDefault()
+        val start = now.atZone(zone).toLocalDate().atStartOfDay(zone).toEpochSecond()
+        val stored = dao.knownDaySteps(start, now.epochSecond)
+        val live = if (stored != null) {
+            connectionManager.transportFor(session).request(HealthProtocol.buildDailySummaryRequest(), timeoutMs = 4_000L)
+                ?.takeIf { it.isReadableReply() }
+                ?.let { HealthProtocol.parseDailySummary(it.body) }?.steps?.toLong()
+        } else null
+        return foregroundStepPull(confirmed, now.epochSecond, stored, live)
+    }
+
     internal suspend fun syncDatasets(session: BandSession, datasets: Set<SyncDataset>): SyncReport {
+        val database = profiles.forTarget(session.deviceKey)
         val transport = connectionManager.transportFor(session)
         val now = Instant.now()
         val zone = ZoneId.systemDefault()
@@ -557,8 +585,8 @@ class BandRepository(
         for (dataset in SyncDataset.entries.filter { it in datasets }) {
             if (!transport.ensureConnected()) return SyncReport(false, results)
             val outcome = try {
-                if (dataset == SyncDataset.DAILY) syncDaily(transport, today, now.epochSecond)
-                else syncIncremental(session, transport, dataset, now.epochSecond, zone)
+                if (dataset == SyncDataset.DAILY) syncDaily(database, transport, today, now.epochSecond)
+                else syncIncremental(database, session, transport, dataset, now.epochSecond, zone)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -578,20 +606,21 @@ class BandRepository(
     }
 
     private suspend fun syncIncremental(
-        session: BandSession, transport: BandTransport, dataset: SyncDataset, now: Long, zone: ZoneId
+        database: AppDatabase, session: BandSession, transport: BandTransport, dataset: SyncDataset, now: Long, zone: ZoneId
     ): SyncOutcome {
+        val dao = database.bandDao()
         var cursor = dao.syncCursor(session.deviceKey, dataset.name)?.takeIf { it <= now }
         var anyRecords = false
         var incomplete = false
         for (window in incrementalWindows(dataset, cursor, now, zone)) {
             val result = when (dataset) {
-                SyncDataset.MOTION -> syncMotion(transport, window, zone)
-                SyncDataset.INTENSITY -> syncIntensity(transport, window)
-                SyncDataset.SLEEP -> syncSleep(transport, window)
-                SyncDataset.HRV -> syncHrv(transport, window)
-                SyncDataset.STRESS -> syncStressHistory(transport, window)
-                SyncDataset.WORKOUT -> syncWorkouts(transport, window)
-                SyncDataset.RECOVERY -> syncRecovery(transport, window)
+                SyncDataset.MOTION -> syncMotion(database, transport, window, zone)
+                SyncDataset.INTENSITY -> syncIntensity(dao, transport, window)
+                SyncDataset.SLEEP -> syncSleep(database, transport, window)
+                SyncDataset.HRV -> syncHrv(dao, transport, window)
+                SyncDataset.STRESS -> syncStressHistory(dao, transport, window)
+                SyncDataset.WORKOUT -> syncWorkouts(dao, transport, window)
+                SyncDataset.RECOVERY -> syncRecovery(dao, transport, window)
                 SyncDataset.DAILY -> error("Daily totals have no history cursor")
             }
             if (result == SyncOutcome.UNSUPPORTED) return result
@@ -616,7 +645,8 @@ class BandRepository(
         }
     }
 
-    private suspend fun syncDaily(transport: BandTransport, day: Long, now: Long): SyncOutcome {
+    private suspend fun syncDaily(database: AppDatabase, transport: BandTransport, day: Long, now: Long): SyncOutcome {
+        val dao = database.bandDao()
         val reply = transport.request(HealthProtocol.buildDailySummaryRequest())
         if (reply.isUnsupported()) return SyncOutcome.UNSUPPORTED
         val row = reply?.takeIf { it.isReadableReply() }?.let { HealthProtocol.parseDailySummary(it.body) }
@@ -635,7 +665,7 @@ class BandRepository(
         }
     }
 
-    private suspend fun syncMotion(transport: BandTransport, window: LongRange, zone: ZoneId): SyncOutcome =
+    private suspend fun syncMotion(database: AppDatabase, transport: BandTransport, window: LongRange, zone: ZoneId): SyncOutcome =
         syncIndexed(
             transport, HealthProtocol.buildMotionCountRequest(window.first, window.last),
             HealthProtocol::parseMotionCount, HealthProtocol::buildMotionFrameRequest
@@ -643,6 +673,7 @@ class BandRepository(
             val frame = HealthProtocol.parseMotionFrame(packet.body)?.takeIf { it.index == index }
                 ?: return@syncIndexed null
             val samples = frame.samples.filter { it.epochMinuteSec in window }
+            val dao = database.bandDao()
             database.withTransaction {
                 dao.upsertMinuteSamples(samples.map {
                     MinuteSampleEntity(it.epochMinuteSec, it.metricCode, it.value, it.frameIndex)
@@ -658,7 +689,7 @@ class BandRepository(
             samples.size
         }
 
-    private suspend fun syncIntensity(transport: BandTransport, window: LongRange): SyncOutcome =
+    private suspend fun syncIntensity(dao: BandDao, transport: BandTransport, window: LongRange): SyncOutcome =
         syncIndexed(
             transport, HealthProtocol.buildStateFrameIndexRequest(window.first, window.last),
             HealthProtocol::parseStateFrameCount, HealthProtocol::buildStateFrameRequest
@@ -671,7 +702,7 @@ class BandRepository(
             matching.size
         }
 
-    private suspend fun syncSleep(transport: BandTransport, window: LongRange): SyncOutcome =
+    private suspend fun syncSleep(database: AppDatabase, transport: BandTransport, window: LongRange): SyncOutcome =
         syncIndexed(
             transport, HealthProtocol.buildSciSleepCountRequest(window.first, window.last),
             HealthProtocol::parseSciSleepCount, HealthProtocol::buildSciSleepFrameRequest
@@ -679,12 +710,12 @@ class BandRepository(
             val frame = HealthProtocol.parseSciSleepFrame(packet.body)?.takeIf { it.index == index }
                 ?: return@syncIndexed null
             if (frame.endTimeSec >= window.first && frame.startTimeSec <= window.last) {
-                persistSciSleepFrame(frame)
+                persistSciSleepFrame(database, frame)
                 1
             } else 0
         }
 
-    private suspend fun syncHrv(transport: BandTransport, window: LongRange): SyncOutcome =
+    private suspend fun syncHrv(dao: BandDao, transport: BandTransport, window: LongRange): SyncOutcome =
         syncIndexed(
             transport, HealthProtocol.buildHrvCountRequest(window.first, window.last),
             HealthProtocol::parseHrvCount, HealthProtocol::buildHrvFrameRequest
@@ -720,7 +751,7 @@ class BandRepository(
         return if (records > 0) SyncOutcome.READ else SyncOutcome.EMPTY
     }
 
-    private suspend fun syncStressHistory(transport: BandTransport, window: LongRange): SyncOutcome {
+    private suspend fun syncStressHistory(dao: BandDao, transport: BandTransport, window: LongRange): SyncOutcome {
         suspend fun persist(readings: List<StressReading>, index: Int): Int {
             val rows = readings.filter { it.epochSec in window }
                 .groupBy { it.epochSec / 60 * 60 }.map { (minute, values) ->
@@ -751,7 +782,7 @@ class BandRepository(
         }
     }
 
-    private suspend fun syncWorkouts(transport: BandTransport, window: LongRange): SyncOutcome {
+    private suspend fun syncWorkouts(dao: BandDao, transport: BandTransport, window: LongRange): SyncOutcome {
         val list = transport.request(WorkoutProtocol.buildWorkoutListRequest(window.first, window.last))
         if (list.isUnsupported()) return SyncOutcome.UNSUPPORTED
         val entries = list?.takeIf { it.isReadableReply() }
@@ -774,7 +805,7 @@ class BandRepository(
                 complete = false
                 continue
             }
-            val details = fetchAndPersistWorkoutDetails(transport, summary.recordId, item.index, item.paceIndex)
+            val details = fetchAndPersistWorkoutDetails(dao, transport, summary.recordId, item.index, item.paceIndex)
             complete = complete && details.complete
             dao.upsertWorkouts(listOf(WorkoutSummaryEntity(
                 summary.recordId, summary.sportType, summary.startEpochSec, summary.durationSec,
@@ -786,7 +817,7 @@ class BandRepository(
         return if (entries.isEmpty()) SyncOutcome.EMPTY else SyncOutcome.READ
     }
 
-    private suspend fun syncRecovery(transport: BandTransport, window: LongRange): SyncOutcome {
+    private suspend fun syncRecovery(dao: BandDao, transport: BandTransport, window: LongRange): SyncOutcome {
         val reply = transport.request(WorkoutProtocol.buildRecoveryHeartRateRequest(window.first, window.last))
         if (reply.isUnsupported()) return SyncOutcome.UNSUPPORTED
         val entries = reply?.takeIf { it.isReadableReply() }
@@ -805,6 +836,7 @@ class BandRepository(
         if (!connectionManager.ensureConnected()) return false
         val session = connectionManager.session.value ?: return false
         return fetchAndPersistWorkoutDetails(
+            profiles.forTarget(session.deviceKey).bandDao(),
             connectionManager.transportFor(session), recordId, detailFrames, paceFrames, exact = false
         ).complete
     }
@@ -812,6 +844,7 @@ class BandRepository(
     private data class WorkoutDetailResult(val complete: Boolean, val averageHr: Int?)
 
     private suspend fun fetchAndPersistWorkoutDetails(
+        dao: BandDao,
         transport: BandTransport,
         recordId: Int,
         detailFrames: Int,
@@ -884,11 +917,11 @@ class BandRepository(
             heartRates.takeIf { it.isNotEmpty() }?.average()?.roundToInt())
     }
 
-    private suspend fun persistSciSleepFrame(frame: SciSleepFrameParsed) = sleepFrameWrites.withLock {
-        database.withTransaction { upsertSciSleepFrame(frame) }
+    private suspend fun persistSciSleepFrame(database: AppDatabase, frame: SciSleepFrameParsed) = sleepFrameWrites.withLock {
+        database.withTransaction { upsertSciSleepFrame(database.bandDao(), frame) }
     }
 
-    private suspend fun upsertSciSleepFrame(frame: SciSleepFrameParsed) {
+    private suspend fun upsertSciSleepFrame(dao: BandDao, frame: SciSleepFrameParsed) {
         val existing = dao.getSleepSessionByDay(frame.dayTimeSec)
         var deepSec = 0
         var lightSec = 0

@@ -1,8 +1,12 @@
 package com.thrall.band
 
 import android.app.Application
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.thrall.band.ble.BandConnectionManager
 import com.thrall.band.ble.BandDailyToolsBridge
+import com.thrall.band.ble.BandConnectReason
 import com.thrall.band.ble.NotificationFilterConfig
 import com.thrall.band.ble.TlvCursor
 import com.thrall.band.ble.protocol.CommonUploadEngine
@@ -10,6 +14,7 @@ import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
 import com.thrall.band.data.AppDatabase
 import com.thrall.band.data.BandRepository
 import com.thrall.band.data.BandSyncCoordinator
+import com.thrall.band.data.HealthProfileDatabases
 import com.thrall.band.data.DevicePreferencesStore
 import com.thrall.band.data.AppearanceStore
 import com.thrall.band.watchface.MagicWfAssetRenderer
@@ -72,8 +77,7 @@ class BandCompanionApp : Application() {
         watchFaceRenderer = MagicWfAssetRenderer(this, watchFaceAssetStore)
         watchFaceDeployer = MagicWatchFaceDeployer(connectionManager, uploadEngine)
         repository = BandRepository(
-            database = database,
-            dao = database.bandDao(),
+            profiles = HealthProfileDatabases(this, database),
             watchFaceDao = database.watchFaceDao(),
             connectionManager = connectionManager,
             uploadEngine = uploadEngine,
@@ -82,6 +86,13 @@ class BandCompanionApp : Application() {
             preferences = preferencesStore
         )
         syncCoordinator = BandSyncCoordinator(this, connectionManager, repository).also { it.start(appScope) }
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                syncCoordinator.refreshCalendar()
+                syncCoordinator.onForeground(appScope)
+                connectionManager.connectFrom(BandConnectReason.FOREGROUND)
+            }
+        })
         appScope.launch {
             connectionManager.incomingPackets.collect { packet ->
                 if (!packet.isEncrypted && packet.serviceId == 0x0F && packet.commandId == 0x04) {

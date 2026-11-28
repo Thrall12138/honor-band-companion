@@ -8,6 +8,12 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BandDao {
+    @Query("SELECT DISTINCT deviceKey FROM band_sync_cursors LIMIT 2")
+    suspend fun previousSyncTargets(): List<String>
+
+    @Query("SELECT SUM(valueInt) FROM minute_samples WHERE metricCode = 'STEPS' AND epochMinuteSec BETWEEN :start AND :end")
+    suspend fun knownDaySteps(start: Long, end: Long): Long?
+
     @Query("SELECT confirmedThrough FROM band_sync_cursors WHERE deviceKey = :deviceKey AND dataset = :dataset")
     suspend fun syncCursor(deviceKey: String, dataset: String): Long?
 

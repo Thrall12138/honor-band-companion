@@ -1,5 +1,6 @@
 package com.thrall.band.ble
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -9,17 +10,22 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.thrall.band.ble.protocol.LinkNegotiationResult
+import com.thrall.band.ble.protocol.SettingProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,7 +38,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 enum class ConnectionState {
     DISCONNECTED,
@@ -45,460 +51,557 @@ enum class ConnectionState {
 
 internal data class BandSession(val generation: Long, val deviceKey: String)
 
-/**
- * Single-process GATT client mirroring stock Honor Health's zero-polling connection model:
- * ACL wakeup + connectGatt(autoConnect=false) + serial request queue + manual yield toggle.
- */
 class BandConnectionManager(private val context: Context) : BandTransport {
-    companion object {
-        private const val TAG = "BandCompanion"
+    private companion object {
+        const val TAG = "BandCompanion"
+        const val ATTEMPT_TIMEOUT_MS = 15_000L
+        const val TARGET_ADDRESS = "paired_address"
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private enum class Phase { CONNECTING, DISCOVERING, WAITING_MTU, ENABLING_RX, NEGOTIATING, READY }
+
+    private class ConnectionRound(val device: BluetoothDevice, val address: String, val reason: BandConnectReason) {
+        val result = CompletableDeferred<Boolean>()
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        var waiting = false
+        var job: Job? = null
+    }
+
+    private class Link(val gatt: BluetoothGatt, val address: String) {
+        val ready = CompletableDeferred<Boolean>()
+        var phase = Phase.CONNECTING
+        var descriptor: BluetoothGattDescriptor? = null
+        var sentNegotiation = false
+        var negotiation: LinkNegotiationResult? = null
+    }
+
+    private data class PendingReply(val gatt: BluetoothGatt, val key: Int, val result: CompletableDeferred<MbbPacket?>)
+    private data class PendingWrite(val gatt: BluetoothGatt, val result: CompletableDeferred<Int>)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val connectMutex = Mutex()
+    private val preferences = context.getSharedPreferences("band_target", Context.MODE_PRIVATE)
     private val requestMutex = Mutex()
     private val writeMutex = Mutex()
-    private val replyLock = Any()
+    private val pendingReply = AtomicReference<PendingReply?>()
+    private val pendingWrite = AtomicReference<PendingWrite?>()
     private val assembler = LinkV2StreamAssembler(
         onPacket = ::handleIncomingPacket,
-        onProtocolWarning = { code -> Log.w(TAG, "RX_WARN code=$code") }
+        onProtocolWarning = { Log.w(TAG, "RX_WARN code=$it") }
     )
 
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
     private val _session = MutableStateFlow<BandSession?>(null)
     internal val session = _session.asStateFlow()
+    private val _target = MutableStateFlow(preferences.getString(TARGET_ADDRESS, null))
+    internal val target = _target.asStateFlow()
+    private val _pairedBands = MutableStateFlow<List<PairedBand>>(emptyList())
+    val pairedBands = _pairedBands.asStateFlow()
     private var sessionGeneration = 0L
+    private var link: Link? = null
+    private var round: ConnectionRound? = null
+    private var automaticAttemptsExhausted = false
 
     private val _incomingPackets = MutableSharedFlow<MbbPacket>(extraBufferCapacity = 64)
     override val incomingPackets: SharedFlow<MbbPacket> = _incomingPackets.asSharedFlow()
 
-    @Volatile
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
+    @Volatile private var txChar: BluetoothGattCharacteristic? = null
+    @Volatile private var attMtuSize = 23
+    @Volatile private var linkMtuSize = 495
+    @Volatile private var maxFrameSize = 1018
+    @Volatile private var failedWriteGatt: BluetoothGatt? = null
 
-    @Volatile
-    private var txChar: BluetoothGattCharacteristic? = null
+    internal fun connectFrom(reason: BandConnectReason) {
+        scope.launch { beginRound(reason) }
+    }
 
-    @Volatile
-    private var attMtuSize = 23
+    suspend fun connectManually(): Boolean = connectFor(BandConnectReason.MANUAL)
 
-    @Volatile
-    private var linkMtuSize = 495
+    override suspend fun ensureConnected(): Boolean = connectFor(BandConnectReason.OPERATION)
 
-    @Volatile
-    private var maxFrameSize = 1018
+    private suspend fun connectFor(reason: BandConnectReason): Boolean {
+        val completion = withContext(Dispatchers.Main.immediate) { beginRound(reason) } ?: return false
+        return completion.await()
+    }
 
-    private var failedWriteGatt: BluetoothGatt? = null
-
-    @Volatile
-    private var readyDeferred: CompletableDeferred<Boolean>? = null
-
-    private var pendingCmdKey: Int? = null
-
-    private var pendingReply: CompletableDeferred<MbbPacket?>? = null
-
-    @Volatile
-    private var pendingWriteDeferred: CompletableDeferred<Int>? = null
-
-    fun ensureConnectedAsync() {
-        val state = _connectionState.value
-        if (state == ConnectionState.READY ||
-            state == ConnectionState.CONNECTING ||
-            state == ConnectionState.NEGOTIATING
-        ) {
-            return
-        }
+    internal fun onAdapterState(state: Int) {
         scope.launch {
-            if (!ensureConnected() && _connectionState.value == ConnectionState.DISCONNECTED) {
-                delay(2_000)
-                if (_connectionState.value == ConnectionState.DISCONNECTED) ensureConnected()
+            when (state) {
+                BluetoothAdapter.STATE_ON -> beginRound(BandConnectReason.BLUETOOTH_ON)
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    cancelRound()
+                    releaseLink()
+                    _connectionState.value = ConnectionState.DISCONNECTED
+                }
             }
+        }
+    }
+
+    internal fun onAclConnected(address: String?) {
+        scope.launch {
+            val bonded = readPairedDevices()
+            if (bonded == null) {
+                losePermission()
+                return@launch
+            }
+            if (!eligibleAclTarget(address, _target.value, bonded.keys)) {
+                Log.d(TAG, "BAND_ACL_IGNORED")
+                return@launch
+            }
+            Log.i(TAG, "BAND_ACL_TARGET")
+            beginRound(BandConnectReason.TARGET_ACL)
+        }
+    }
+
+    internal fun onBondState(address: String?, bonded: Boolean) {
+        scope.launch {
+            refreshPairedBands()
+            if (address == null) return@launch
+            if (!bonded && address.equals(_target.value, ignoreCase = true)) {
+                cancelRound()
+                releaseLink()
+                _connectionState.value = ConnectionState.BAND_NOT_FOUND
+                Log.i(TAG, "BAND_TARGET_UNPAIRED")
+            } else if (bonded) {
+                onAclConnected(address)
+            }
+        }
+    }
+
+    fun refreshPairedBands() {
+        scope.launch { _pairedBands.value = readPairedDevices()?.keys.orEmpty().toList() }
+    }
+
+    internal suspend fun selectBand(address: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        val paired = readPairedDevices()?.keys.orEmpty()
+        val selected = paired.firstOrNull { it.address.equals(address, ignoreCase = true) } ?: return@withContext false
+        if (!selected.address.equals(_target.value, ignoreCase = true)) {
+            cancelRound()
+            releaseLink()
+            saveTarget(selected.address)
+            _connectionState.value = ConnectionState.DISCONNECTED
+            Log.i(TAG, "BAND_TARGET_CHANGED")
+        }
+        beginRound(BandConnectReason.TARGET_SELECTED)
+        true
+    }
+
+    private fun saveTarget(address: String) {
+        preferences.edit().putString(TARGET_ADDRESS, address).apply()
+        _target.value = address
+    }
+
+    private fun hasPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    private fun adapter(): BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
+
+    @SuppressLint("MissingPermission")
+    private fun readPairedDevices(): Map<PairedBand, BluetoothDevice>? {
+        if (!hasPermission()) return null
+        val adapter = adapter() ?: return emptyMap()
+        return try {
+            adapter.bondedDevices.mapNotNull { device ->
+                val address = device.address
+                val name = device.name
+                if (address.equals(_target.value, ignoreCase = true)) {
+                    PairedBand(address, name ?: "荣耀手环 11 Pro") to device
+                } else {
+                    name?.takeIf(::isSupportedBandName)?.let { PairedBand(address, it) to device }
+                }
+            }.sortedWith(compareBy({ it.first.name }, { it.first.address })).toMap()
+        } catch (_: SecurityException) {
+            null
         }
     }
 
     @SuppressLint("MissingPermission")
-    override suspend fun ensureConnected(): Boolean {
-        val existingDeferred = connectMutex.withLock {
-            if (ContextCompat.checkSelfPermission(
-                    context,
-                    android.Manifest.permission.BLUETOOTH_CONNECT
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                _connectionState.value = ConnectionState.PERMISSION_REQUIRED
-                Log.w(TAG, "PERMISSION_MISSING")
-                return false
-            }
-            if (_connectionState.value == ConnectionState.READY && _session.value != null && gatt != null && txChar != null) {
-                return true
-            }
-            val activeDeferred = readyDeferred
-            if (activeDeferred != null &&
-                !activeDeferred.isCompleted &&
-                (_connectionState.value == ConnectionState.CONNECTING ||
-                    _connectionState.value == ConnectionState.NEGOTIATING)
-            ) {
-                activeDeferred
-            } else {
-                val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-                val adapter: BluetoothAdapter? = manager?.adapter
-                if (adapter == null || !adapter.isEnabled) {
-                    _connectionState.value = ConnectionState.DISCONNECTED
-                    Log.w(TAG, "BLUETOOTH_OFF")
-                    return false
-                }
+    private fun beginRound(reason: BandConnectReason): CompletableDeferred<Boolean>? {
+        if (!hasPermission()) {
+            losePermission()
+            return null
+        }
+        if (adapter()?.isEnabled != true) {
+            cancelRound()
+            releaseLink()
+            _connectionState.value = ConnectionState.DISCONNECTED
+            return null
+        }
+        if (_session.value != null) return CompletableDeferred(true)
+        round?.let { active ->
+            if (active.waiting && reason.expedites) active.wake.trySend(Unit)
+            return active.result
+        }
+        if (reason == BandConnectReason.OPERATION && automaticAttemptsExhausted) return null
 
-                val band = selectTargetBand(adapter.bondedDevices)
-                    ?: selectTargetBand(manager.getConnectedDevices(BluetoothProfile.GATT))
-                if (band == null) {
-                    _connectionState.value = ConnectionState.BAND_NOT_FOUND
-                    Log.w(TAG, "BAND_MISSING")
-                    return false
-                }
+        val paired = readPairedDevices()
+        if (paired == null) {
+            losePermission()
+            return null
+        }
+        _pairedBands.value = paired.keys.toList()
+        val selection = resolveBandTarget(_target.value, paired.keys)
+        val device = selection?.let(paired::get)
+        if (selection == null || device == null) {
+            _connectionState.value = ConnectionState.BAND_NOT_FOUND
+            Log.i(TAG, "BAND_TARGET_UNAVAILABLE choices=${paired.size}")
+            return null
+        }
+        if (_target.value == null) saveTarget(selection.address)
+        automaticAttemptsExhausted = false
+        val active = ConnectionRound(device, selection.address, reason)
+        round = active
+        _connectionState.value = ConnectionState.CONNECTING
+        active.job = scope.launch { runRound(active) }
+        return active.result
+    }
 
-                val deferred = CompletableDeferred<Boolean>()
-                readyDeferred = deferred
+    @SuppressLint("MissingPermission")
+    private suspend fun runRound(active: ConnectionRound) {
+        try {
+            for ((index, delayMs) in active.reason.delaysMs.withIndex()) {
                 _connectionState.value = ConnectionState.CONNECTING
-                mainHandler.post {
-                    if (readyDeferred !== deferred) {
-                        deferred.complete(false)
-                        return@post
-                    }
-                    closeGattOnly()
-                    synchronized(assembler) { assembler.reset() }
-                    Log.i(TAG, "CONNECTING")
-                    val created = try {
-                        band.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-                    } catch (se: SecurityException) {
-                        _connectionState.value = ConnectionState.PERMISSION_REQUIRED
-                        null
-                    }
-                    if (created == null) {
-                        _connectionState.value = ConnectionState.DISCONNECTED
-                        deferred.complete(false)
-                    } else {
-                        gatt = created
+                if (delayMs > 0) {
+                    active.waiting = true
+                    try {
+                        withTimeoutOrNull(delayMs) { active.wake.receive() }
+                    } finally {
+                        active.waiting = false
                     }
                 }
-                deferred
+                if (round !== active || _target.value != active.address) return
+                if (!hasPermission()) {
+                    losePermission()
+                    return
+                }
+                if (adapter()?.isEnabled != true) return
+                if (readPairedDevices()?.keys?.none { it.address == active.address } != false) {
+                    _connectionState.value = ConnectionState.BAND_NOT_FOUND
+                    return
+                }
+                Log.i(TAG, "BAND_CONNECT_ATTEMPT cause=${active.reason} attempt=${index + 1}")
+                val connection = try {
+                    active.device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+                } catch (_: SecurityException) {
+                    losePermission()
+                    return
+                }
+                if (connection == null) {
+                    Log.w(TAG, "BAND_GATT_CREATE_FAILED")
+                    continue
+                }
+                val attempt = Link(connection, active.address)
+                link = attempt
+                gatt = connection
+                val connected = withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { attempt.ready.await() }
+                if (connected == true && link === attempt && _session.value != null) {
+                    active.result.complete(true)
+                    return
+                }
+                if (link === attempt) releaseLink()
+                if (connected == null) Log.w(TAG, "BAND_HANDSHAKE_TIMEOUT phase=${attempt.phase}")
             }
+            automaticAttemptsExhausted = true
+            Log.i(TAG, "BAND_CONNECT_EXHAUSTED cause=${active.reason}")
+        } finally {
+            if (round === active) {
+                round = null
+                if (_session.value == null && _connectionState.value != ConnectionState.PERMISSION_REQUIRED &&
+                    _connectionState.value != ConnectionState.BAND_NOT_FOUND) {
+                    _connectionState.value = ConnectionState.DISCONNECTED
+                }
+            }
+            active.wake.close()
+            active.result.complete(false)
         }
-        val connected = withTimeoutOrNull(15_000L) { existingDeferred.await() }
-        if (connected == null) {
-            disconnectInternal(ConnectionState.DISCONNECTED, expectedReady = existingDeferred)
-        }
-        return connected == true
+    }
+
+    private fun cancelRound() {
+        val active = round ?: return
+        round = null
+        active.job?.cancel()
+        active.wake.close()
+        active.result.complete(false)
+    }
+
+    private fun losePermission() {
+        cancelRound()
+        releaseLink()
+        _pairedBands.value = emptyList()
+        _connectionState.value = ConnectionState.PERMISSION_REQUIRED
+        Log.w(TAG, "BAND_PERMISSION_MISSING")
     }
 
     override suspend fun request(mbbPayload: ByteArray, timeoutMs: Long): MbbPacket? {
-        if (mbbPayload.size < 2) return null
-        if (!ensureConnected()) return null
-        val current = session.value ?: return null
-        return requestInSession(current, mbbPayload, timeoutMs)
+        if (mbbPayload.size < 2 || !ensureConnected()) return null
+        return requestInSession(session.value ?: return null, mbbPayload, timeoutMs)
     }
 
     internal fun transportFor(session: BandSession): BandTransport = object : BandTransport {
         override val incomingPackets = this@BandConnectionManager.incomingPackets
-        override suspend fun ensureConnected() = this@BandConnectionManager.session.value == session
+        override suspend fun ensureConnected() = sessionIsCurrent(session)
         override suspend fun request(mbbPayload: ByteArray, timeoutMs: Long) =
             requestInSession(session, mbbPayload, timeoutMs)
         override suspend fun sendNoReply(mbbPayload: ByteArray) = sendInSession(session, mbbPayload)
     }
 
-    private suspend fun requestInSession(
-        session: BandSession, mbbPayload: ByteArray, timeoutMs: Long
-    ): MbbPacket? {
-        if (mbbPayload.size < 2) return null
+    private fun sessionIsCurrent(session: BandSession): Boolean {
+        if (this.session.value != session) return false
+        if (hasPermission()) return true
+        scope.launch { if (this@BandConnectionManager.session.value == session) losePermission() }
+        return false
+    }
+
+    private suspend fun requestInSession(session: BandSession, payload: ByteArray, timeoutMs: Long): MbbPacket? {
+        if (payload.size < 2) return null
         return requestMutex.withLock {
-            if (_session.value != session) return@withLock null
-            val activeGatt = gatt ?: return@withLock null
-            val activeTx = txChar ?: return@withLock null
-            val svc = mbbPayload[0].toInt() and 0xFF
-            val cmd = mbbPayload[1].toInt() and 0xFF
-            val key = (svc shl 8) or cmd
-            val reply = CompletableDeferred<MbbPacket?>()
-            synchronized(replyLock) {
-                pendingCmdKey = key
-                pendingReply = reply
-            }
+            if (!sessionIsCurrent(session)) return@withLock null
+            val connection = gatt ?: return@withLock null
+            val characteristic = txChar ?: return@withLock null
+            val service = payload[0].toInt() and 0xff
+            val command = payload[1].toInt() and 0xff
+            val reply = PendingReply(connection, (service shl 8) or command, CompletableDeferred())
+            pendingReply.set(reply)
             try {
-                if (!writeMbbPayload(activeGatt, activeTx, mbbPayload)) return@withLock null
-                withTimeoutOrNull(timeoutMs) {
-                    reply.await()
-                }.takeIf { _session.value == session }.also {
-                    if (!reply.isCompleted) Log.w(TAG, "REQ_TIMEOUT svc=$svc cmd=$cmd")
+                if (!writePayload(connection, characteristic, payload)) return@withLock null
+                withTimeoutOrNull(timeoutMs) { reply.result.await() }.takeIf { sessionIsCurrent(session) }.also {
+                    if (!reply.result.isCompleted) Log.w(TAG, "REQ_TIMEOUT svc=$service cmd=$command")
                 }
             } finally {
-                synchronized(replyLock) {
-                    if (pendingReply === reply) {
-                        pendingCmdKey = null
-                        pendingReply = null
-                    }
-                }
+                pendingReply.compareAndSet(reply, null)
             }
         }
     }
 
     override suspend fun sendNoReply(mbbPayload: ByteArray): Boolean {
-        val current = session.value ?: return false
-        return sendInSession(current, mbbPayload)
+        return sendInSession(session.value ?: return false, mbbPayload)
     }
 
-    private suspend fun sendInSession(session: BandSession, mbbPayload: ByteArray): Boolean {
-        if (mbbPayload.size < 2 || _session.value != session || _connectionState.value != ConnectionState.READY) return false
-        val activeGatt = gatt ?: return false
-        val activeTx = txChar ?: return false
-        return writeMbbPayload(activeGatt, activeTx, mbbPayload)
+    private suspend fun sendInSession(session: BandSession, payload: ByteArray): Boolean {
+        if (payload.size < 2 || !sessionIsCurrent(session)) return false
+        val connection = gatt ?: return false
+        val characteristic = txChar ?: return false
+        return writePayload(connection, characteristic, payload)
     }
 
-    private suspend fun writeMbbPayload(
-        activeGatt: BluetoothGatt,
-        activeTx: BluetoothGattCharacteristic,
-        mbbPayload: ByteArray
+    private suspend fun writePayload(
+        connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, payload: ByteArray
     ): Boolean = writeMutex.withLock {
-        if (gatt !== activeGatt || txChar !== activeTx || failedWriteGatt === activeGatt) {
-            return@withLock false
-        }
-        failedWriteGatt = null
-        val frames = LinkV2Codec.pack(mbbPayload, maxFrameSize)
-        val attLimit = minOf((attMtuSize - 3).coerceAtLeast(20), linkMtuSize.coerceAtLeast(20))
-        val chunks = LinkV2Codec.splitAttChunks(frames, attLimit)
-        // Finish an in-flight MBB message before releasing the writer to another sender.
+        if (gatt !== connection || txChar !== characteristic || failedWriteGatt === connection) return@withLock false
+        val frames = LinkV2Codec.pack(payload, maxFrameSize)
+        val limit = minOf((attMtuSize - 3).coerceAtLeast(20), linkMtuSize.coerceAtLeast(20))
         withContext(NonCancellable) {
-            for (chunk in chunks) {
-                if (gatt !== activeGatt) return@withContext false
-                if (!writeFrameBlocking(activeGatt, activeTx, chunk)) {
-                    failedWriteGatt = activeGatt
-                    disconnectInternal(ConnectionState.DISCONNECTED, activeGatt)
+            for (chunk in LinkV2Codec.splitAttChunks(frames, limit)) {
+                if (gatt !== connection) return@withContext false
+                if (!writeChunk(connection, characteristic, chunk)) {
+                    failedWriteGatt = connection
+                    scope.launch { failLink(connection, "write") }
                     return@withContext false
                 }
             }
+            Log.d(TAG, "BAND_TX svc=${payload[0].toInt() and 0xff} cmd=${payload[1].toInt() and 0xff}")
             true
         }
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun writeFrameBlocking(
-        activeGatt: BluetoothGatt,
-        characteristic: BluetoothGattCharacteristic,
-        frame: ByteArray
+    private suspend fun writeChunk(
+        connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, bytes: ByteArray
     ): Boolean {
-        val writeDeferred = CompletableDeferred<Int>()
-        pendingWriteDeferred = writeDeferred
+        val write = PendingWrite(connection, CompletableDeferred())
+        pendingWrite.set(write)
         return try {
-            val initiated = activeGatt.writeCharacteristic(
-                characteristic,
-                frame,
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            ) == BluetoothGatt.GATT_SUCCESS
-            initiated && withTimeoutOrNull(4_000L) {
-                writeDeferred.await() == BluetoothGatt.GATT_SUCCESS
-            } == true
+            connection.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) ==
+                BluetoothStatusCodes.SUCCESS && withTimeoutOrNull(4_000L) {
+                    write.result.await() == BluetoothGatt.GATT_SUCCESS
+                } == true
         } catch (_: SecurityException) {
             false
         } finally {
-            pendingWriteDeferred = null
+            pendingWrite.compareAndSet(write, null)
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun closeGattOnly() {
-        val current = gatt
+    private fun releaseLink() {
+        val old = link
+        link = null
+        _session.value = null
         gatt = null
         txChar = null
+        failedWriteGatt = null
         attMtuSize = 23
         linkMtuSize = 495
         maxFrameSize = 1018
-        if (current != null) {
-            try {
-                current.disconnect()
-                current.close()
-            } catch (_: Exception) {
-            }
+        assembler.reset()
+        pendingReply.getAndSet(null)?.result?.complete(null)
+        pendingWrite.getAndSet(null)?.result?.complete(BluetoothGatt.GATT_FAILURE)
+        if (old != null) {
+            runCatching { old.gatt.disconnect() }
+            runCatching { old.gatt.close() }
+            old.ready.complete(false)
         }
     }
 
-    private fun disconnectInternal(
-        targetState: ConnectionState,
-        expectedGatt: BluetoothGatt? = null,
-        expectedReady: CompletableDeferred<Boolean>? = null
-    ) {
-        mainHandler.post {
-            if (expectedGatt != null && gatt !== expectedGatt) return@post
-            if (expectedReady != null && (readyDeferred !== expectedReady || expectedReady.isCompleted)) return@post
-            val hadSession = _session.value != null
-            _session.value = null
-            closeGattOnly()
-            synchronized(assembler) { assembler.reset() }
-            val reply = synchronized(replyLock) {
-                pendingReply.also {
-                    pendingCmdKey = null
-                    pendingReply = null
-                }
-            }
-            reply?.complete(null)
-            pendingWriteDeferred?.complete(BluetoothGatt.GATT_FAILURE)
-            readyDeferred?.complete(false)
-            readyDeferred = null
-            _connectionState.value = targetState
-            if (hadSession && targetState == ConnectionState.DISCONNECTED) {
-                mainHandler.postDelayed({
-                    if (_connectionState.value == ConnectionState.DISCONNECTED) ensureConnectedAsync()
-                }, 2_000L)
-            }
+    private fun failLink(connection: BluetoothGatt, reason: String) {
+        val current = link?.takeIf { it.gatt === connection } ?: return
+        val wasReady = current.phase == Phase.READY
+        Log.w(TAG, "BAND_LINK_FAILED phase=${current.phase} reason=$reason")
+        if (!hasPermission()) {
+            losePermission()
+            return
+        }
+        releaseLink()
+        _connectionState.value = ConnectionState.DISCONNECTED
+        if (wasReady) {
+            cancelRound()
+            beginRound(BandConnectReason.GATT_LOST)
         }
     }
 
-    private fun selectTargetBand(devices: Collection<BluetoothDevice>?): BluetoothDevice? {
-        if (devices == null) return null
-        var matched: BluetoothDevice? = null
-        for (d in devices) {
-            val rawName = try {
-                d.name
-            } catch (_: SecurityException) {
-                null
-            } ?: continue
-            val normalized = rawName.lowercase(Locale.ROOT).replace(Regex("[\\s_-]+"), "")
-            if (normalized.startsWith("honorband11pro") || normalized.startsWith("荣耀手环11pro")) {
-                if (matched != null && matched.address != d.address) return null
-                matched = d
-            }
-        }
-        return matched
+    private fun readyIfNegotiated(current: Link) {
+        val parameters = current.negotiation ?: return
+        if (link !== current || current.phase != Phase.NEGOTIATING || !current.sentNegotiation) return
+        linkMtuSize = parameters.mtuSize
+        maxFrameSize = parameters.maxFrameSize
+        current.phase = Phase.READY
+        _session.value = BandSession(++sessionGeneration, current.address)
+        _connectionState.value = ConnectionState.READY
+        Log.i(TAG, "LINK_READY proto=${parameters.protocolVersion} attMtu=$attMtuSize maxFrame=$maxFrameSize")
+        current.ready.complete(true)
     }
 
-    @SuppressLint("MissingPermission")
     private fun handleIncomingPacket(packet: MbbPacket) {
-        if (packet.serviceId == BandProtocol.SVC_SETTING &&
-            packet.commandId == BandProtocol.CMD_LINK_NEGOTIATE &&
-            _connectionState.value == ConnectionState.NEGOTIATING
+        val current = link ?: return
+        if (current.phase == Phase.NEGOTIATING &&
+            packet.serviceId == SettingProtocol.SVC_SETTING && packet.commandId == SettingProtocol.CMD_LINK_NEGOTIATE
         ) {
-            val negotiated = BandProtocol.parseLinkNegotiate(packet.body)
-            if (negotiated != null) {
-                val device = gatt?.device ?: return
-                maxFrameSize = negotiated.maxFrameSize
-                linkMtuSize = negotiated.mtuSize
-                _session.value = BandSession(++sessionGeneration, device.address)
-                _connectionState.value = ConnectionState.READY
-                Log.i(TAG, "LINK_READY proto=${negotiated.protocolVersion} maxFrame=${negotiated.maxFrameSize}")
-                readyDeferred?.complete(true)
-                readyDeferred = null
-                return
+            val parameters = if (!packet.isEncrypted &&
+                (packet.errorCode < 0 || packet.errorCode == SettingProtocol.STATUS_SUCCESS)
+            ) SettingProtocol.parseLinkNegotiate(packet.body) else null
+            if (parameters == null) {
+                // Release after the assembler has finished handling this notification.
+                mainHandler.post { failLink(current.gatt, "negotiation-response") }
+            } else {
+                current.negotiation = parameters
+                readyIfNegotiated(current)
             }
+            return
         }
+        if (current.phase != Phase.READY) return
         _incomingPackets.tryEmit(packet)
         val key = (packet.serviceId shl 8) or packet.commandId
-        val target = synchronized(replyLock) {
-            pendingReply.takeIf { pendingCmdKey == key }
+        pendingReply.get()?.takeIf { it.gatt === current.gatt && it.key == key }?.result?.complete(packet)
+    }
+
+    private fun inPhase(connection: BluetoothGatt, phase: Phase, block: (Link) -> Unit) {
+        mainHandler.post {
+            val current = link?.takeIf { it.gatt === connection && it.phase == phase } ?: return@post
+            try {
+                block(current)
+            } catch (_: SecurityException) {
+                failLink(connection, "permission")
+            }
         }
-        target?.complete(packet)
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) {
-            if (gatt !== connection) return
-            if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
-                Log.i(TAG, "CONNECTED")
-                if (!connection.discoverServices()) {
-                    disconnectInternal(ConnectionState.DISCONNECTED, connection)
+            if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
+                mainHandler.post { failLink(connection, "gatt-state-$status") }
+            } else if (newState == BluetoothProfile.STATE_CONNECTED) {
+                inPhase(connection, Phase.CONNECTING) { current ->
+                    current.phase = Phase.DISCOVERING
+                    if (!connection.discoverServices()) failLink(connection, "services-start")
                 }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                Log.i(TAG, "DISCONNECTED status=$status")
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
             }
         }
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
-            if (gatt !== connection) return
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "SERVICES_DISCOVERED_ERR status=$status")
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
-                return
-            }
-            Log.i(TAG, "SERVICES_DISCOVERED status=$status")
-            mainHandler.postDelayed({
-                if (gatt === connection) {
+            inPhase(connection, Phase.DISCOVERING) { current ->
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    failLink(connection, "services-$status")
+                    return@inPhase
+                }
+                current.phase = Phase.WAITING_MTU
+                scope.launch {
+                    delay(50)
+                    if (link !== current || current.phase != Phase.WAITING_MTU) return@launch
                     try {
-                        val reqOk = connection.requestMtu(517)
-                        Log.i(TAG, "MTU_REQUESTED ok=$reqOk")
+                        if (!connection.requestMtu(517)) failLink(connection, "mtu-start")
                     } catch (_: SecurityException) {
-                        disconnectInternal(ConnectionState.PERMISSION_REQUIRED, connection)
+                        failLink(connection, "permission")
                     }
                 }
-            }, 50L)
+            }
         }
 
         @SuppressLint("MissingPermission")
         override fun onMtuChanged(connection: BluetoothGatt, mtu: Int, status: Int) {
-            if (gatt !== connection) return
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "MTU_ERR mtu=$mtu status=$status")
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
-                return
+            inPhase(connection, Phase.WAITING_MTU) { current ->
+                if (status != BluetoothGatt.GATT_SUCCESS || mtu !in 23..517) {
+                    failLink(connection, "mtu-$status")
+                    return@inPhase
+                }
+                attMtuSize = mtu
+                val service = connection.getService(BandProtocol.VENDOR_SERVICE_UUID)
+                val rx = service?.getCharacteristic(BandProtocol.VENDOR_RX_UUID)
+                val tx = service?.getCharacteristic(BandProtocol.VENDOR_TX_UUID)
+                val descriptor = rx?.getDescriptor(BandProtocol.CCCD_UUID)
+                if (rx == null || tx == null || descriptor == null) {
+                    failLink(connection, "vendor-service")
+                    return@inPhase
+                }
+                if (!connection.setCharacteristicNotification(rx, true)) {
+                    failLink(connection, "subscribe-rx")
+                    return@inPhase
+                }
+                txChar = tx
+                current.descriptor = descriptor
+                current.phase = Phase.ENABLING_RX
+                val result = connection.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                if (result != BluetoothStatusCodes.SUCCESS) failLink(connection, "cccd-start-$result")
             }
-            attMtuSize = mtu
-            Log.i(TAG, "MTU_CHANGED mtu=$mtu status=$status")
-            val svc = connection.getService(BandProtocol.VENDOR_SERVICE_UUID) ?: run {
-                Log.w(TAG, "VENDOR_SERVICE_ABSENT")
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
-                return
-            }
-            val rx = svc.getCharacteristic(BandProtocol.VENDOR_RX_UUID)
-            val tx = svc.getCharacteristic(BandProtocol.VENDOR_TX_UUID)
-            if (rx == null || tx == null) {
-                Log.w(TAG, "VENDOR_CHARS_ABSENT")
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
-                return
-            }
-            txChar = tx
-            if (!connection.setCharacteristicNotification(rx, true)) {
-                Log.w(TAG, "SET_NOTIFY_FAILED")
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
-                return
-            }
-            val cccd = rx.getDescriptor(BandProtocol.CCCD_UUID) ?: run {
-                Log.w(TAG, "CCCD_ABSENT")
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
-                return
-            }
-            val code = connection.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-            Log.i(TAG, "CCCD_WRITE_QUEUED code=$code")
         }
 
-        @SuppressLint("MissingPermission")
         override fun onDescriptorWrite(connection: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (gatt !== connection || descriptor.uuid != BandProtocol.CCCD_UUID) return
-            Log.i(TAG, "CCCD_WRITTEN status=$status")
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                disconnectInternal(ConnectionState.DISCONNECTED, connection)
-                return
-            }
-            val activeTx = txChar ?: return
-            _connectionState.value = ConnectionState.NEGOTIATING
-            scope.launch {
-                val allOk = writeMbbPayload(connection, activeTx, BandProtocol.buildLinkNegotiate())
-                Log.i(TAG, "TX_0101_SENT ok=$allOk")
+            inPhase(connection, Phase.ENABLING_RX) { current ->
+                if (current.descriptor !== descriptor) return@inPhase
+                val characteristic = txChar
+                if (status != BluetoothGatt.GATT_SUCCESS || characteristic == null) {
+                    failLink(connection, "cccd-$status")
+                    return@inPhase
+                }
+                current.phase = Phase.NEGOTIATING
+                _connectionState.value = ConnectionState.NEGOTIATING
+                scope.launch {
+                    val sent = writePayload(connection, characteristic, SettingProtocol.buildLinkNegotiate())
+                    if (link !== current) return@launch
+                    if (!sent) failLink(connection, "negotiation-write")
+                    else {
+                        current.sentNegotiation = true
+                        readyIfNegotiated(current)
+                    }
+                }
             }
         }
 
         override fun onCharacteristicWrite(
-            connection: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            status: Int
+            connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int
         ) {
-            if (gatt !== connection || characteristic !== txChar) return
-            pendingWriteDeferred?.complete(status)
+            if (gatt !== connection || txChar !== characteristic) return
+            pendingWrite.get()?.takeIf { it.gatt === connection }?.result?.complete(status)
         }
 
         override fun onCharacteristicChanged(
-            connection: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            value: ByteArray
+            connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray
         ) {
-            if (gatt !== connection || characteristic.uuid != BandProtocol.VENDOR_RX_UUID) return
-            synchronized(assembler) { assembler.feed(value) }
+            if (characteristic.uuid != BandProtocol.VENDOR_RX_UUID) return
+            mainHandler.post { if (link?.gatt === connection) assembler.feed(value) }
         }
     }
 }

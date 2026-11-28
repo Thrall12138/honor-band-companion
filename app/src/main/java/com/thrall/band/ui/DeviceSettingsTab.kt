@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -30,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.ConnectionState
+import com.thrall.band.ble.PairedBand
 import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.ui.theme.HealthGreen
@@ -69,7 +73,13 @@ internal fun DeviceSettingsTab(
         ) {
             when (page) {
                 null, DevicePage.MORE -> {
-                    DeviceConnectionCard(connectionState, metadata, isSyncing, viewModel::syncNow)
+                    val paired by viewModel.pairedBands.collectAsState()
+                    val address by viewModel.targetBandAddress.collectAsState()
+                    LaunchedEffect(Unit) { viewModel.refreshPairedBands() }
+                    DeviceConnectionCard(
+                        connectionState, metadata, isSyncing, paired, address,
+                        viewModel::syncNow, viewModel::connectBand, viewModel::selectTargetBand
+                    )
                     DeviceMenuList(onNavigate)
                 }
                 DevicePage.HEALTH -> {
@@ -145,8 +155,13 @@ private fun DeviceConnectionCard(
     state: ConnectionState,
     metadata: DeviceMetadataUiState,
     isSyncing: Boolean,
-    onSync: () -> Unit
+    paired: List<PairedBand>,
+    targetAddress: String?,
+    onSync: () -> Unit,
+    onConnect: () -> Unit,
+    onSelect: (String) -> Unit
 ) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -171,14 +186,37 @@ private fun DeviceConnectionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                FilledTonalButton(onClick = onSync, enabled = !isSyncing) {
+                FilledTonalButton(
+                    onClick = if (state == ConnectionState.READY) onSync else onConnect,
+                    enabled = !isSyncing
+                ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isSyncing) "同步中" else "同步")
+                    Text(if (isSyncing) "同步中" else if (state == ConnectionState.READY) "同步" else "连接")
                 }
+            }
+            if (paired.isNotEmpty() && (paired.size > 1 || paired.none { it.address == targetAddress })) {
+                SettingLink("选择已配对手环") { choosing = true }
             }
             if (isSyncing) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+    }
+    if (choosing) {
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("选择已配对手环") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    paired.forEach { band ->
+                        SettingChoice("${band.name} · ${band.address.takeLast(5)}", band.address == targetAddress) {
+                            choosing = false
+                            onSelect(band.address)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text("取消") } }
+        )
     }
 }
 

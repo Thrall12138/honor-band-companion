@@ -1,13 +1,21 @@
 package com.thrall.band
 
 import com.thrall.band.ble.TlvBuilder
+import com.thrall.band.ble.BandSession
 import com.thrall.band.ble.protocol.HealthProtocol
 import com.thrall.band.ble.protocol.SettingProtocol
 import com.thrall.band.ble.protocol.WorkoutProtocol
 import com.thrall.band.data.SyncDataset
+import com.thrall.band.data.BandSyncCoordinator
+import com.thrall.band.data.ForegroundStepPull
+import com.thrall.band.data.SyncOutcome
+import com.thrall.band.data.SyncReport
 import com.thrall.band.data.datasetsForReport
+import com.thrall.band.data.foregroundStepPull
 import com.thrall.band.data.hasOffsetChangeBeforeMidnight
 import com.thrall.band.data.incrementalWindows
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +28,45 @@ import java.time.ZoneId
 import java.util.TimeZone
 
 class BandSyncPlanTest {
+    @Test
+    fun foregroundRequiresTimeAndComparableStepDeltaOrUsesElapsedFallback() {
+        val now = 10_000L
+        assertEquals(ForegroundStepPull.RECENT, foregroundStepPull(null, now, null, null))
+        assertEquals(ForegroundStepPull.RECENT, foregroundStepPull(now - 5399, now, 100, 500))
+        assertEquals(ForegroundStepPull.BELOW_STEP_THRESHOLD, foregroundStepPull(now - 5400, now, 100, 199))
+        assertEquals(ForegroundStepPull.STEP_DELTA_MET, foregroundStepPull(now - 5400, now, 100, 200))
+        assertEquals(ForegroundStepPull.ELAPSED_ONLY, foregroundStepPull(now - 5400, now, 100, 99))
+        assertEquals(ForegroundStepPull.ELAPSED_ONLY, foregroundStepPull(now - 5400, now, null, null))
+    }
+
+    @Test
+    fun foregroundAndManualJoinActiveReadWhileReportsQueueOneFollowUp() = runBlocking {
+        val motion = setOf(SyncDataset.MOTION)
+        val work = BandSyncCoordinator.SessionWork(BandSession(1, "band"))
+        work.enqueue(motion)
+        assertEquals(motion, work.take())
+        assertFalse(work.beginForegroundCheck())
+        work.enqueueForegroundMotion()
+
+        val refresh = CompletableDeferred<SyncReport>()
+        work.enqueue(motion + SyncDataset.SLEEP, refresh)
+        work.enqueue(motion)
+        work.enqueue(motion)
+        val motionRead = SyncDataset.MOTION to SyncOutcome.READ
+        work.finish(SyncReport(true, mapOf(motionRead)))
+        assertFalse(refresh.isCompleted)
+        assertEquals(motion + SyncDataset.SLEEP, work.take())
+        val sleepRead = SyncDataset.SLEEP to SyncOutcome.EMPTY
+        work.finish(SyncReport(true, mapOf(motionRead, sleepRead)))
+        assertEquals(SyncReport(true, mapOf(motionRead, sleepRead)), refresh.await())
+        assertTrue(work.take().isEmpty())
+
+        val interrupted = CompletableDeferred<SyncReport>()
+        work.enqueue(motion, interrupted)
+        work.close()
+        assertEquals(SyncReport(false), interrupted.await())
+    }
+
     @Test
     fun reportsRouteEverySetBitAndDoNotMistakeOrdinarySleepForScientificSleep() {
         val body = TlvBuilder().putU32BE(1, 0x1002e).toByteArray()

@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.thrall.band.ui.MainScreen
 import com.thrall.band.ui.MainViewModel
 import com.thrall.band.ui.theme.HonorBandTheme
+import com.thrall.band.ble.BandConnectReason
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -23,7 +24,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            (application as BandCompanionApp).connectionManager.ensureConnectedAsync()
+            (application as BandCompanionApp).connectionManager.connectFrom(BandConnectReason.PERMISSION_GRANTED)
         }
     }
 
@@ -47,14 +48,6 @@ class MainActivity : ComponentActivity() {
         handleAutoSyncIntent(intent)
     }
 
-    override fun onStart() {
-        super.onStart()
-        val app = application as BandCompanionApp
-        app.syncCoordinator.refreshCalendar()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
-            PackageManager.PERMISSION_GRANTED) app.connectionManager.ensureConnectedAsync()
-    }
-
     private fun handleAutoSyncIntent(intent: Intent?) {
         val extras = intent?.extras ?: return
         val autoSync = extras.getBoolean("auto_sync", false) ||
@@ -69,10 +62,6 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.BLUETOOTH_CONNECT
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            (application as BandCompanionApp).connectionManager.ensureConnectedAsync()
-        } else {
-            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-        }
+        if (!granted) btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
     }
 }

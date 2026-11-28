@@ -38,6 +38,15 @@ internal data class SyncReport(
     val outcomes: Map<SyncDataset, SyncOutcome> = emptyMap()
 )
 
+internal enum class ForegroundStepPull { RECENT, BELOW_STEP_THRESHOLD, STEP_DELTA_MET, ELAPSED_ONLY }
+
+internal fun foregroundStepPull(lastConfirmed: Long?, now: Long, storedSteps: Long?, watchSteps: Long?): ForegroundStepPull {
+    if (lastConfirmed == null || now - lastConfirmed < 5_400) return ForegroundStepPull.RECENT
+    if (storedSteps == null || watchSteps == null || watchSteps < storedSteps) return ForegroundStepPull.ELAPSED_ONLY
+    return if (watchSteps - storedSteps >= 100) ForegroundStepPull.STEP_DELTA_MET
+        else ForegroundStepPull.BELOW_STEP_THRESHOLD
+}
+
 internal fun incrementalWindows(
     dataset: SyncDataset, confirmedThrough: Long?, now: Long, zone: ZoneId
 ): Sequence<LongRange> {

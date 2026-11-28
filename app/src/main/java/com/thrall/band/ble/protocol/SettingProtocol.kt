@@ -66,19 +66,23 @@ object SettingProtocol {
 
     fun parseLinkNegotiate(body: ByteArray): LinkNegotiationResult? {
         val c = TlvCursor(body)
-        var proto = 2
-        var maxFrame = 495
-        var mtu = 495
+        var proto: Int? = null
+        var maxFrame: Int? = null
+        var mtu: Int? = null
         var authVer = -1
         while (c.next()) {
             when (c.tag) {
-                0x01 -> proto = c.asInt()
-                0x02 -> maxFrame = c.asInt().coerceIn(64, 2048)
-                0x03 -> mtu = c.asInt().coerceIn(23, 2048)
+                0x01 -> if (c.len in 1..2) proto = c.asInt()
+                0x02 -> if (c.len in 1..2) maxFrame = c.asInt()
+                0x03 -> if (c.len in 1..2) mtu = c.asInt()
                 0x05 -> if (c.len >= 1) authVer = c.copyValue()[0].toInt() and 0xFF
             }
         }
-        return if (c.valid) LinkNegotiationResult(proto, maxFrame, mtu, authVer) else null
+        if (!c.valid || proto != 2 || maxFrame == null || maxFrame !in 64..2048 ||
+            mtu == null || mtu !in 23..2048) return null
+        val status = TlvCodec.readStatus7F(body)
+        if (status >= 0 && status != STATUS_SUCCESS) return null
+        return LinkNegotiationResult(proto, maxFrame, mtu, authVer)
     }
 
     fun buildBatteryRequest(): ByteArray = TlvCodec.buildMessage(SVC_SETTING, CMD_BATTERY_INFO) {

@@ -5,7 +5,6 @@ import android.net.Uri
 import android.text.format.DateFormat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.withTransaction
 import com.thrall.band.BandCompanionApp
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.WeatherDraft
@@ -55,6 +54,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val watchFaceRefresh = Mutex()
 
     val connectionState: StateFlow<ConnectionState> = repository.connectionState
+    val pairedBands = app.connectionManager.pairedBands
+    internal val targetBandAddress = app.connectionManager.target
     val metadataState: StateFlow<DeviceMetadataUiState> = repository.metadataState
     val uploadProgress: StateFlow<UploadProgress> = repository.uploadProgress
     val isFindPhoneRinging: StateFlow<Boolean> = repository.isFindPhoneRinging
@@ -147,6 +148,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 _isSyncing.value = false
+            }
+        }
+    }
+
+    fun refreshPairedBands() = app.connectionManager.refreshPairedBands()
+
+    fun selectTargetBand(address: String) {
+        viewModelScope.launch {
+            val changed = address != app.connectionManager.target.value
+            if (!app.connectionManager.selectBand(address)) {
+                _actionMessage.value = "该手环已不在系统配对列表中"
+            } else if (changed) {
+                _selectedWorkoutId.value = null
+                repository.preferences.update {
+                    it.copy(
+                        batteryPercent = null, firmwareVersion = "--", protocolVersion = "--",
+                        watchFaceWidth = 0, watchFaceHeight = 0, watchFaceAlbumSlots = 0,
+                        installedWatchFaceCount = 0, lastSyncEpochSec = 0
+                    )
+                }
+            }
+        }
+    }
+
+    fun connectBand() {
+        viewModelScope.launch {
+            if (!app.connectionManager.connectManually()) {
+                _actionMessage.value = "连接未建立，请检查手环配对和蓝牙"
             }
         }
     }
@@ -495,9 +524,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportHealthBackupJson(uri: Uri) =
-        exportHealthData(uri, "已导出健康数据备份") {
-            app.database.withTransaction { repository.buildOfflineBackupJson() }
-        }
+        exportHealthData(uri, "已导出健康数据备份", repository::buildOfflineBackupJson)
 
     fun exportDailySummaryCsv(uri: Uri) =
         exportHealthData(uri, "已导出每日汇总 CSV", repository::buildDailySummaryCsv)
@@ -537,7 +564,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         output.toString(Charsets.UTF_8.name())
                     }
-                    HealthDataImporter.restore(app.database, HealthDataImporter.parse(contents))
+                    HealthDataImporter.restore(repository.currentHealthDatabase(), HealthDataImporter.parse(contents))
                 }
                 _actionMessage.value = if (added == 0) "没有新记录需要恢复" else "已恢复 ${added} 条记录"
             } catch (cancelled: CancellationException) {

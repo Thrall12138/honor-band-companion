@@ -2,13 +2,13 @@
 
 An **offline-first**, zero-network-permission Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**.
 
-## Current build (v0.7.9)
+## Current build (v0.8.0)
 
 The debug build uses `com.thrall.band` and Room v4. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
 
 Connection and reconnection trigger clock calibration plus an offline health and workout refresh. The band follows the phone's time zone and 12/24-hour format. Home pull-to-refresh and the device Sync button use the same health queue. Supported band reports schedule the relevant health datasets, workouts or recovery heart rate.
 
-Each paired band and dataset has a stored history cursor. The app keeps records already saved when a page fails and retries the incomplete time window. Workout recovery values appear in workout details when supplied by the band.
+The app remembers the selected Android Bluetooth bond. Select the target in Device when several Honor Band 11 Pro units are paired. Local health history and history cursors are kept separately for each selected band. The app keeps records already saved when a page fails and retries the incomplete time window. Workout recovery values appear in workout details when supplied by the band.
 
 The inner activity ring shows recorded exercise duration. Device settings refresh silently on success, and raise-to-wake writes are verified by reading the wearable state. Find Band sends the same start value as the official app.
 
@@ -24,7 +24,8 @@ Automatic weather responses reuse the last manually supplied current conditions.
   - `TlvCodec`: 7-bit continuation varint TLV reader/builder & `0x7F` status parsing.
   - `BandProtocol`: `01 01` link negotiation, `01 08` battery, `01 07` safe device metadata (no MAC/IMEI/SN/UDID queried), `01 06`/`01 05` clock & timezone sync, `01 43`/`01 46` raise-to-wake & Find Band, `07 03` daily motion summary, `07 0A`/`07 0B` 11-metric minute-bucket history (`OKlJKI` bitmap), `07 2B`/`07 2C` TruSleep stages & scores, `17 07`/`17 08` workout list/summary, `27 01`/`27 02` watchface hardware params & installed list.
 - **Single-Process Connection Model**:
-  - System-bound `NotificationListenerService` + `BluetoothAclReceiver` wakeup + `connectGatt(autoConnect = false)` with mutex-guarded handshake and zero idle polling.
+  - System-bound `NotificationListenerService`, target-only Bluetooth ACL events and application foreground events feed one connection manager with bounded reconnect attempts.
+  - [Connection and recovery](docs/connection-and-recovery.md) documents the handshake, foreground step gate, and recovery scenarios.
 - **Google Health Material 3 UI**:
   - **Home**. Activity rings, heart rate and blood oxygen previews, full-width HRV and sleep, and compact cards for calories, steps, exercise duration, estimated active hours, stress, and workout history. Cards use a distinct theme surface. The calendar and adjacent-day controls are shared between home and detail screens.
   - **WatchFace Studio**. The sidebar opens a fixed preview with directly draggable widgets and six on/off chips. Weather uses the band's signed current temperature. The clock has nine built-in styles, seven weight settings, and custom TTF import. Data widgets use the bundled Nunito rounded font under the SIL Open Font License. The editor also supports photo import, five color swatches and custom HEX colors, automatic inventory refresh, and offline MagicWF deployment.
