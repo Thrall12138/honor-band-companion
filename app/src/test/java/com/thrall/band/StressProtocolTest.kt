@@ -51,6 +51,10 @@ class StressProtocolTest {
 
     @Test
     fun stressFileFallbackReassemblesMultipleWindowsAndReadsTheRecordedScore() = runBlocking {
+        assertArrayEquals(
+            byteArrayOf(0x2C, 4, 1, 1, 7, 2, 4, 0, 0, 6, 0x90.toByte(), 3, 4, 0, 0, 1, 0xD2.toByte()),
+            StressFileProtocol.readRange(7, offset = 1680, size = 466)
+        )
         val epoch = 1_790_000_043L
         val file = ByteBuffer.allocate(48 + 66)
             .putLong(0, 66)
@@ -87,8 +91,8 @@ class StressProtocolTest {
         override suspend fun sendNoReply(mbbPayload: ByteArray): Boolean {
             when (mbbPayload[1].toInt()) {
                 4 -> {
-                    val size = ByteBuffer.wrap(mbbPayload, 7, 4).int
-                    val start = ByteBuffer.wrap(mbbPayload, 13, 4).int
+                    val start = ByteBuffer.wrap(mbbPayload, 7, 4).int
+                    val size = ByteBuffer.wrap(mbbPayload, 13, 4).int
                     offsets += start
                     for (relative in (0 until size step 32).reversed()) {
                         val offset = start + relative

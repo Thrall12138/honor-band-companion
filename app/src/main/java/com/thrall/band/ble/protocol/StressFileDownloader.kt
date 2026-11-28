@@ -41,8 +41,8 @@ internal object StressFileProtocol {
 
     fun readRange(id: Int, offset: Int, size: Int): ByteArray = TlvCodec.buildMessage(SERVICE, 0x04) {
         putByte(0x01, id)
-        putU32BE(0x02, size.toLong())
-        putU32BE(0x03, offset.toLong())
+        putU32BE(0x02, offset.toLong())
+        putU32BE(0x03, size.toLong())
     }
 
     fun close(id: Int, received: Boolean): ByteArray = TlvCodec.buildMessage(SERVICE, 0x06) {
