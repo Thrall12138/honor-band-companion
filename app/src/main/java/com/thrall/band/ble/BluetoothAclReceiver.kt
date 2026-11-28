@@ -16,8 +16,7 @@ class BluetoothAclReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as? BandCompanionApp ?: return
         val state = app.connectionManager.connectionState.value
-        if (app.connectionManager.isPaused() ||
-            state == ConnectionState.CONNECTING ||
+        if (state == ConnectionState.CONNECTING ||
             state == ConnectionState.NEGOTIATING ||
             state == ConnectionState.READY
         ) {

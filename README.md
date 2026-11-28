@@ -2,7 +2,7 @@
 
 An **offline-first**, zero-network-permission Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**.
 
-## Current build (v0.7.5)
+## Current build (v0.7.6)
 
 The debug build uses `com.thrall.band` and Room v3. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
 
@@ -21,11 +21,10 @@ Automatic weather responses reuse the last manually supplied current conditions.
   - `BandProtocol`: `01 01` link negotiation, `01 08` battery, `01 07` safe device metadata (no MAC/IMEI/SN/UDID queried), `01 06`/`01 05` clock & timezone sync, `01 43`/`01 46` raise-to-wake & Find Band, `07 03` daily motion summary, `07 0A`/`07 0B` 11-metric minute-bucket history (`OKlJKI` bitmap), `07 2B`/`07 2C` TruSleep stages & scores, `17 07`/`17 08` workout list/summary, `27 01`/`27 02` watchface hardware params & installed list.
 - **Single-Process Connection Model**:
   - System-bound `NotificationListenerService` + `BluetoothAclReceiver` wakeup + `connectGatt(autoConnect = false)` with mutex-guarded handshake and zero idle polling.
-  - One-tap **Pause BLE Takeover (Yield to Stock App)** toggle to cleanly release GATT when switching back to the official Honor Health app.
 - **Google Health Material 3 UI**:
   - **Home**. Activity rings, heart rate and blood oxygen previews, full-width HRV and sleep, and compact cards for calories, steps, exercise duration, estimated active hours, stress, and workout history. The calendar and adjacent-day controls are shared between home and detail screens.
   - **WatchFace Studio**. A fixed preview with directly draggable widgets and six on/off chips. The clock has nine built-in styles, seven weight settings, and custom TTF import. Data widgets use the bundled Nunito rounded font under the SIL Open Font License. The editor also supports photo import, five color swatches and custom HEX colors, automatic inventory refresh, and offline MagicWF deployment.
-  - **Device**. Connection status and sync above a continuous list of settings. Notifications can be filtered by phone app. Weather uses a local entry and a persisted temperature unit. Time settings, Do Not Disturb, activity goals, and local export are available under More tools.
+  - **Device**. Connection status and sync above a continuous list of settings. Device Settings includes time, Do Not Disturb, activity goals for steps, calories and exercise duration, and local export. HRV automatic detection is on the continuous heart-rate page. Notification settings include vibration, forwarding from all or selected apps, and an option to forward only while the phone is locked. Weather uses a local entry and a persisted temperature unit.
 
 ## Building & Testing
 

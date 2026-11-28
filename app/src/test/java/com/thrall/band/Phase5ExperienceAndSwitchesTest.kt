@@ -124,6 +124,8 @@ class Phase5ExperienceAndSwitchesTest {
             0x08, 0x02, 0x00, 0x1E
         )
         assertArrayEquals(expected, HealthProtocol.buildSetMotionGoalRequest(stepGoal = 10_000, calorieGoal = 500))
+        expected[expected.lastIndex] = 45
+        assertArrayEquals(expected, HealthProtocol.buildSetMotionGoalRequest(stepGoal = 10_000, calorieGoal = 500, activeMinutes = 45))
     }
 
     @Test

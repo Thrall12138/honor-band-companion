@@ -1,5 +1,6 @@
 package com.thrall.band.ble
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
@@ -43,7 +44,8 @@ data class NotificationFilterConfig(
     val enabled: Boolean = false,
     val vibrate: Boolean = true,
     val allowAllApps: Boolean = false,
-    val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES
+    val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
+    val onlyWhenLocked: Boolean = false
 )
 
 data class IncomingNotification(
@@ -80,6 +82,7 @@ class NotificationForwarder(
     private val transport: BandTransport,
     private val selfPackageName: String,
     private val configProvider: () -> NotificationFilterConfig,
+    private val isPhoneLocked: () -> Boolean = { false },
     private val logInfo: (String) -> Unit = { Log.i("BandCompanion", it) }
 ) {
     // Serialize ID changes and BLE writes so a removal cannot overtake an in-flight post.
@@ -88,36 +91,39 @@ class NotificationForwarder(
     private val reservedIds = mutableSetOf<Int>()
     private val nextId = AtomicInteger(100)
 
-    suspend fun onNotificationPosted(item: IncomingNotification): Int? = notificationMutex.withLock {
-        val config = configProvider()
-        if (!config.enabled || item.isOngoing || item.packageName == selfPackageName) {
-            return@withLock null
-        }
-        if (!config.allowAllApps && item.packageName !in config.allowedPackages) {
-            return@withLock null
-        }
+    suspend fun onNotificationPosted(item: IncomingNotification): Int? {
+        if (item.isOngoing || item.packageName == selfPackageName) return null
         if (item.title.isNullOrBlank() && item.contact.isNullOrBlank() && item.content.isNullOrBlank()) {
-            return@withLock null
+            return null
         }
+        val lockedAtPost = isPhoneLocked()
+        return notificationMutex.withLock {
+            if (!configProvider().canForward(item.packageName, lockedAtPost)) return@withLock null
+            if (!transport.ensureConnected()) return@withLock null
 
-        val msgId = activeIds[item.key] ?: nextAvailableId()?.also {
-            activeIds[item.key] = it
-            reservedIds.add(it)
-        } ?: return@withLock null
-        if (!transport.ensureConnected()) return@withLock null
-        val payload = DailyToolsProtocol.buildNotificationPush(
-            msgId = msgId,
-            messageType = 0x7F,
-            vibrate = config.vibrate,
-            title = item.title,
-            contact = item.contact,
-            content = item.content,
-            sourcePackage = item.packageName
-        )
-        if (!transport.request(payload).isReadableSuccess()) return@withLock null
-        logInfo("NOTIF_FORWARD_OK")
-        msgId
+            val config = configProvider()
+            if (!config.canForward(item.packageName, lockedAtPost && isPhoneLocked())) return@withLock null
+            val msgId = activeIds[item.key] ?: nextAvailableId()?.also {
+                activeIds[item.key] = it
+                reservedIds.add(it)
+            } ?: return@withLock null
+            val payload = DailyToolsProtocol.buildNotificationPush(
+                msgId = msgId,
+                messageType = 0x7F,
+                vibrate = config.vibrate,
+                title = item.title,
+                contact = item.contact,
+                content = item.content,
+                sourcePackage = item.packageName
+            )
+            if (!transport.request(payload).isReadableSuccess()) return@withLock null
+            logInfo("NOTIF_FORWARD_OK")
+            msgId
+        }
     }
+
+    private fun NotificationFilterConfig.canForward(packageName: String, locked: Boolean): Boolean =
+        enabled && (!onlyWhenLocked || locked) && (allowAllApps || packageName in allowedPackages)
 
     suspend fun onNotificationRemoved(key: String): Boolean = notificationMutex.withLock {
         val msgId = activeIds.remove(key) ?: return@withLock false
@@ -125,32 +131,6 @@ class NotificationForwarder(
         if (!transport.ensureConnected()) return@withLock false
         val ok = requestDelete(msgId)
         if (ok) logInfo("NOTIF_DELETE_OK")
-        ok
-    }
-
-    suspend fun sendTestNotification(vibrate: Boolean): Int? = notificationMutex.withLock {
-        val msgId = nextAvailableId() ?: return@withLock null
-        if (!transport.ensureConnected()) return@withLock null
-        val payload = DailyToolsProtocol.buildNotificationPush(
-            msgId = msgId,
-            messageType = 0x7F,
-            vibrate = vibrate,
-            title = "环",
-            contact = "本地通知测试",
-            content = "手机与手环连接正常，可随时撤回",
-            sourcePackage = selfPackageName
-        )
-        if (!transport.request(payload).isReadableSuccess()) return@withLock null
-        reservedIds.add(msgId)
-        logInfo("TEST_NOTIF_PUSH_OK")
-        msgId
-    }
-
-    suspend fun recallTestNotification(msgId: Int): Boolean = notificationMutex.withLock {
-        if (!transport.ensureConnected()) return@withLock false
-        val ok = requestDelete(msgId)
-        if (ok && !activeIds.containsValue(msgId)) reservedIds.remove(msgId)
-        logInfo("TEST_NOTIF_DELETE_OK ok=$ok")
         ok
     }
 
@@ -288,10 +268,13 @@ object BandWeatherPusher {
 class BandDailyToolsBridge(
     private val context: Context,
     private val transport: BandTransport,
-    private val configProvider: () -> NotificationFilterConfig,
+    configProvider: () -> NotificationFilterConfig,
     private val musicEnabledProvider: () -> Boolean
 ) {
-    val notificationForwarder = NotificationForwarder(transport, context.packageName, configProvider)
+    private val keyguard = context.getSystemService(KeyguardManager::class.java)
+    private val notificationForwarder = NotificationForwarder(
+        transport, context.packageName, configProvider, isPhoneLocked = { keyguard?.isKeyguardLocked == true }
+    )
     val musicController = BandMusicController(
         transport,
         musicEnabledProvider,

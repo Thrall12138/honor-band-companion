@@ -45,9 +45,6 @@ class BandCompanionApp : Application() {
         database = AppDatabase.getInstance(this)
         preferencesStore = DevicePreferencesStore(this)
         connectionManager = BandConnectionManager(this)
-        if (preferencesStore.state.value.isPaused) {
-            connectionManager.setPaused(true)
-        }
         dailyToolsBridge = BandDailyToolsBridge(
             context = this,
             transport = connectionManager,
@@ -57,6 +54,7 @@ class BandCompanionApp : Application() {
                     enabled = settings.notifForwardEnabled,
                     vibrate = settings.notifVibrate,
                     allowAllApps = settings.notifAllowAllApps,
+                    onlyWhenLocked = settings.notifOnlyWhenLocked,
                     allowedPackages = settings.notifAllowedPackages
                 )
             },

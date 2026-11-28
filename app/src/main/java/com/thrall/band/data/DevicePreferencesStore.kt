@@ -21,13 +21,13 @@ data class DeviceMetadataUiState(
     val stepGoal: Int = 10_000,
     val calorieGoal: Int = 450,
     val activeMinutesGoal: Int = 30,
-    val isPaused: Boolean = false,
     val screenAutoLight: Boolean = true,
     val use24HourFormat: Boolean = true,
     val dateFormatCode: Int = 1,
     val notifForwardEnabled: Boolean = false,
     val notifVibrate: Boolean = true,
     val notifAllowAllApps: Boolean = false,
+    val notifOnlyWhenLocked: Boolean = false,
     val notifAllowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
     val musicBridgeEnabled: Boolean = true,
     val weatherCity: String = "北京",
@@ -73,13 +73,13 @@ class DevicePreferencesStore(context: Context) {
         stepGoal = prefs.getInt("step_goal", 10_000),
         calorieGoal = prefs.getInt("cal_goal", 450),
         activeMinutesGoal = prefs.getInt("active_goal", 30),
-        isPaused = prefs.getBoolean("ble_paused", false),
         screenAutoLight = prefs.getBoolean("screen_auto_light", true),
         use24HourFormat = prefs.getBoolean("use_24h", true),
         dateFormatCode = prefs.getInt("date_fmt", 1),
         notifForwardEnabled = prefs.getBoolean("notif_enabled", false),
         notifVibrate = prefs.getBoolean("notif_vibrate", true),
         notifAllowAllApps = prefs.getBoolean("notif_allow_all", false),
+        notifOnlyWhenLocked = prefs.getBoolean("notif_only_when_locked", false),
         notifAllowedPackages = (prefs.getStringSet("notif_allowed_pkgs", DEFAULT_ALLOWED_PACKAGES)
             ?: DEFAULT_ALLOWED_PACKAGES).toSet(),
         musicBridgeEnabled = prefs.getBoolean("music_bridge_enabled", true),
@@ -128,13 +128,13 @@ class DevicePreferencesStore(context: Context) {
             putInt("step_goal", next.stepGoal)
             putInt("cal_goal", next.calorieGoal)
             putInt("active_goal", next.activeMinutesGoal)
-            putBoolean("ble_paused", next.isPaused)
             putBoolean("screen_auto_light", next.screenAutoLight)
             putBoolean("use_24h", next.use24HourFormat)
             putInt("date_fmt", next.dateFormatCode)
             putBoolean("notif_enabled", next.notifForwardEnabled)
             putBoolean("notif_vibrate", next.notifVibrate)
             putBoolean("notif_allow_all", next.notifAllowAllApps)
+            putBoolean("notif_only_when_locked", next.notifOnlyWhenLocked)
             putStringSet("notif_allowed_pkgs", next.notifAllowedPackages.toSet())
             putBoolean("music_bridge_enabled", next.musicBridgeEnabled)
             putString("weather_city", next.weatherCity)

@@ -8,17 +8,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -36,10 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,7 +46,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -69,11 +62,9 @@ internal fun DeviceSettingsTab(
     onNavigate: (DevicePage) -> Unit,
     connectionState: ConnectionState,
     metadata: DeviceMetadataUiState,
-    lastTestNotifId: Int?,
     isSyncing: Boolean,
     viewModel: MainViewModel
 ) {
-    val enabled = !metadata.isPaused
     key(page) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -81,41 +72,47 @@ internal fun DeviceSettingsTab(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             when (page) {
-                null -> {
+                null, DevicePage.MORE -> {
                     DeviceConnectionCard(connectionState, metadata, isSyncing, viewModel::syncNow)
                     DeviceMenuList(onNavigate)
                 }
                 DevicePage.HEALTH -> {
-                    LaunchedEffect(enabled) { if (enabled) viewModel.refreshHardwareSwitches() }
+                    LaunchedEffect(Unit) { viewModel.refreshHardwareSwitches() }
                     SettingsPanel {
-                        SettingToggle("科学睡眠", metadata.sciSleepEnabled, enabled, onChange = viewModel::setSciSleep)
+                        SettingToggle("科学睡眠", metadata.sciSleepEnabled, onChange = viewModel::setSciSleep)
                         SettingDivider()
-                        SettingToggle("久坐提醒", metadata.activityRemindEnabled, enabled, "久坐 1 小时提醒", viewModel::setActivityRemind)
+                        SettingToggle("久坐提醒", metadata.activityRemindEnabled, subtitle = "久坐 1 小时提醒", onChange = viewModel::setActivityRemind)
                         SettingDivider()
                         SettingLink("血氧自动检测", metadata.periodicSpo2Enabled.settingStatus()) { onNavigate(DevicePage.OXYGEN) }
                         SettingDivider()
-                        SettingToggle("压力自动检测", metadata.stressMonitoring, enabled, onChange = viewModel::setStressMonitoring)
+                        SettingToggle("压力自动检测", metadata.stressMonitoring, onChange = viewModel::setStressMonitoring)
                         SettingDivider()
                         SettingLink("连续测量心率", metadata.heartMonitoring.settingStatus()) { onNavigate(DevicePage.HEART) }
                     }
                 }
                 DevicePage.OXYGEN -> SettingsPanel {
-                    SettingToggle("血氧自动检测", metadata.periodicSpo2Enabled, enabled,
+                    SettingToggle("血氧自动检测", metadata.periodicSpo2Enabled,
                         onChange = viewModel::setContinuousBloodOxygen)
                 }
                 DevicePage.HEART -> HeartRateSettings(metadata, viewModel)
                 DevicePage.SETTINGS -> {
-                    LaunchedEffect(enabled) { if (enabled) viewModel.refreshHardwareSwitches() }
+                    LaunchedEffect(Unit) { viewModel.refreshHardwareSwitches() }
                     SettingsPanel {
-                        SettingToggle("蓝牙断开提醒", metadata.disconnectReminder, enabled, onChange = viewModel::setDisconnectReminder)
+                        SettingToggle("蓝牙断开提醒", metadata.disconnectReminder, onChange = viewModel::setDisconnectReminder)
                         SettingDivider()
-                        SettingToggle("抬腕亮屏", metadata.screenAutoLight, enabled, onChange = viewModel::setScreenAutoLight)
+                        SettingToggle("抬腕亮屏", metadata.screenAutoLight, onChange = viewModel::setScreenAutoLight)
+                        SettingDivider()
+                        SettingToggle("手环勿扰模式", metadata.dndEnabled, onChange = viewModel::setDoNotDisturb)
                         SettingDivider()
                         SettingLink("应用管理") { onNavigate(DevicePage.APPS) }
                     }
+                    val syncingGoals by viewModel.isSyncingGoals.collectAsState()
+                    TimeSettingsCard(metadata, viewModel::syncTime, viewModel::setTimeDisplayFormat)
+                    DailyRingGoalsCard(metadata, syncingGoals, viewModel::syncGoalsToBand)
+                    OfflineBackupCard(viewModel::exportHealthBackupJson, viewModel::exportDailySummaryCsv)
                 }
                 DevicePage.APPS -> SettingsPanel {
-                    SettingToggle("手环日程", metadata.scheduleEnabled, enabled, "管理穿戴设备上的日程开关", viewModel::setScheduleEnabled)
+                    SettingToggle("手环日程", metadata.scheduleEnabled, subtitle = "管理穿戴设备上的日程开关", onChange = viewModel::setScheduleEnabled)
                 }
                 DevicePage.NOTIFICATIONS -> NotificationSettings(metadata, viewModel)
                 DevicePage.WEATHER -> {
@@ -123,8 +120,8 @@ internal fun DeviceSettingsTab(
                         SettingToggle("天气推送", metadata.weatherPushEnabled, subtitle = "使用最近手动推送的天气", onChange = viewModel::setWeatherPushEnabled)
                         SettingDivider()
                         SettingsLabel("气温单位")
-                        SettingChoice("°C", !metadata.weatherFahrenheit, enabled && metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(false) }
-                        SettingChoice("°F", metadata.weatherFahrenheit, enabled && metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(true) }
+                        SettingChoice("°C", !metadata.weatherFahrenheit, metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(false) }
+                        SettingChoice("°F", metadata.weatherFahrenheit, metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(true) }
                         SettingDivider()
                         SettingLink("填写并推送天气", enabled = metadata.weatherPushEnabled) { onNavigate(DevicePage.WEATHER_ENTRY) }
                     }
@@ -136,41 +133,12 @@ internal fun DeviceSettingsTab(
                         SystemNotificationAccess()
                     }
                 }
-                DevicePage.ALARMS -> DeviceAlarmSettings(viewModel, enabled)
+                DevicePage.ALARMS -> DeviceAlarmSettings(viewModel)
                 DevicePage.FIND -> SettingsPanel {
                     val busy by viewModel.findBandBusy.collectAsState()
-                    SettingLink("让手环响铃", enabled = enabled && !busy) { viewModel.findBand(true) }
+                    SettingLink("让手环响铃", enabled = !busy) { viewModel.findBand(true) }
                     SettingDivider()
-                    SettingLink("停止手环响铃", enabled = enabled && !busy) { viewModel.findBand(false) }
-                }
-                DevicePage.MORE -> {
-                    SettingsPanel {
-                        SettingToggle("暂停蓝牙接管", metadata.isPaused, subtitle = "释放与手环的连接，供其他应用使用", onChange = viewModel::setPaused)
-                        SettingDivider()
-                        SettingToggle("HRV 自动检测", metadata.hrvAutoDetectEnabled, enabled, onChange = viewModel::setHrvAutoDetect)
-                        SettingDivider()
-                        SettingToggle("手环勿扰模式", metadata.dndEnabled, enabled, onChange = viewModel::setDoNotDisturb)
-                    }
-                    HardwareDisplayCard(metadata, viewModel::syncTime, viewModel::setTimeDisplayFormat)
-                    DailyRingGoalsCard(metadata, viewModel::updateGoals, viewModel::syncGoalsToBand)
-                    OfflineBackupCard(viewModel::exportHealthBackupJson, viewModel::exportDailySummaryCsv)
-                    DeviceToolCard("连接工具") {
-                        SettingToggle("通知振动", metadata.notifVibrate) { vibrate ->
-                            viewModel.updateNotificationPrefs(metadata.notifForwardEnabled, vibrate,
-                                metadata.notifAllowAllApps, metadata.notifAllowedPackages)
-                        }
-                        SettingToggle("转发全部应用的通知", metadata.notifAllowAllApps) { all ->
-                            viewModel.updateNotificationPrefs(metadata.notifForwardEnabled, metadata.notifVibrate,
-                                all, metadata.notifAllowedPackages)
-                        }
-                        TextButton(onClick = viewModel::refreshHardwareSwitches, enabled = enabled) { Text("刷新手环开关状态") }
-                        TextButton(onClick = viewModel::sendTestNotification, enabled = enabled) { Text("发送测试通知") }
-                        TextButton(onClick = viewModel::recallLastTestNotification, enabled = enabled && lastTestNotifId != null) {
-                            Text("撤回测试通知")
-                        }
-                        TextButton(onClick = viewModel::pushCurrentOrDemoMusic, enabled = enabled) { Text("同步音乐状态") }
-                        TextButton(onClick = viewModel::clearBandMusic, enabled = enabled) { Text("清空音乐状态") }
-                    }
+                    SettingLink("停止手环响铃", enabled = !busy) { viewModel.findBand(false) }
                 }
             }
         }
@@ -208,7 +176,7 @@ private fun DeviceConnectionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                FilledTonalButton(onClick = onSync, enabled = !isSyncing && !metadata.isPaused) {
+                FilledTonalButton(onClick = onSync, enabled = !isSyncing) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (isSyncing) "同步中" else "同步")
@@ -223,7 +191,6 @@ private fun connectionLabel(state: ConnectionState): String = when (state) {
     ConnectionState.READY -> "手环已连接"
     ConnectionState.CONNECTING -> "正在建立蓝牙连接"
     ConnectionState.NEGOTIATING -> "正在链路协商"
-    ConnectionState.PAUSED -> "已暂停蓝牙接管"
     ConnectionState.PERMISSION_REQUIRED -> "缺少蓝牙连接权限"
     ConnectionState.BAND_NOT_FOUND -> "未发现已配对的手环"
     ConnectionState.DISCONNECTED -> "待连接"
@@ -232,35 +199,43 @@ private fun connectionLabel(state: ConnectionState): String = when (state) {
 @Composable
 private fun DailyRingGoalsCard(
     metadata: DeviceMetadataUiState,
-    onSaveGoals: (Int, Int, Int) -> Unit,
+    isSyncing: Boolean,
     onSyncGoalsToBand: (Int, Int, Int) -> Unit
 ) {
     var stepGoal by rememberSaveable(metadata.stepGoal) { mutableIntStateOf(metadata.stepGoal) }
     var calorieGoal by rememberSaveable(metadata.calorieGoal) { mutableIntStateOf(metadata.calorieGoal) }
+    var exerciseGoal by rememberSaveable(metadata.activeMinutesGoal) { mutableIntStateOf(metadata.activeMinutesGoal) }
 
     DeviceToolCard("每日活动圆环目标") {
-        Text("每日步数目标：$stepGoal 步", style = MaterialTheme.typography.bodySmall)
+        Text("每日步数目标 $stepGoal 步", style = MaterialTheme.typography.bodySmall)
         Slider(
             value = stepGoal.toFloat(),
             onValueChange = { stepGoal = (it / 500f).roundToInt() * 500 },
-            valueRange = 2000f..20000f
+            valueRange = 2000f..20000f,
+            enabled = !isSyncing
         )
 
-        Text("每日热量目标：$calorieGoal 千卡", style = MaterialTheme.typography.bodySmall, color = HealthTeal)
+        Text("每日热量目标 $calorieGoal 千卡", style = MaterialTheme.typography.bodySmall, color = HealthTeal)
         Slider(
             value = calorieGoal.toFloat(),
             onValueChange = { calorieGoal = (it / 50f).roundToInt() * 50 },
-            valueRange = 150f..1200f
+            valueRange = 150f..1200f,
+            enabled = !isSyncing
         )
 
-        OutlinedButton(onClick = { onSaveGoals(stepGoal, calorieGoal, metadata.activeMinutesGoal) }) {
-            Text("保存本地目标")
-        }
+        Text("每日锻炼时长目标 $exerciseGoal 分钟", style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = exerciseGoal.toFloat(),
+            onValueChange = { exerciseGoal = it.roundToInt() },
+            valueRange = 10f..180f,
+            steps = 33,
+            enabled = !isSyncing
+        )
         FilledTonalButton(
-            onClick = { onSyncGoalsToBand(stepGoal, calorieGoal, 30) },
-            enabled = !metadata.isPaused
+            onClick = { onSyncGoalsToBand(stepGoal, calorieGoal, exerciseGoal) },
+            enabled = !isSyncing
         ) {
-            Text("同步目标到手环（07 01）")
+            Text(if (isSyncing) "正在同步目标" else "同步目标到手环")
         }
     }
 }
@@ -274,7 +249,7 @@ private fun OfflineBackupCard(onExportJson: (Uri) -> Unit, onExportCsv: (Uri) ->
         if (uri != null) onExportCsv(uri)
     }
 
-    DeviceToolCard("纯离线数据备份（零网络）") {
+    DeviceToolCard("纯离线数据备份") {
         OutlinedButton(onClick = { jsonLauncher.launch("huan-health-backup.json") }) {
             Text("导出完整 JSON 备份")
         }
@@ -298,54 +273,27 @@ private fun DeviceToolCard(title: String, content: @Composable ColumnScope.() ->
     }
 }
 
-@Composable
-private fun ToolSwitch(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange
-            ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HardwareDisplayCard(
+private fun TimeSettingsCard(
     metadata: DeviceMetadataUiState,
     onSyncTime: () -> Unit,
     onSetTimeDisplay: (Int, Boolean) -> Unit
 ) {
-    val enabled = !metadata.isPaused
-    DeviceToolCard("硬件控制与显示偏好") {
-        FilledTonalButton(onClick = onSyncTime, enabled = enabled) { Text("校准时间") }
+    DeviceToolCard("时间") {
+        FilledTonalButton(onClick = onSyncTime) { Text("校准时间") }
         Column {
             Text("时间格式", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = metadata.use24HourFormat,
                     onClick = { onSetTimeDisplay(metadata.dateFormatCode, true) },
-                    label = { Text("24小时制") },
-                    enabled = enabled
+                    label = { Text("24小时制") }
                 )
                 FilterChip(
                     selected = !metadata.use24HourFormat,
                     onClick = { onSetTimeDisplay(metadata.dateFormatCode, false) },
-                    label = { Text("12小时制") },
-                    enabled = enabled
+                    label = { Text("12小时制") }
                 )
             }
         }
@@ -356,8 +304,7 @@ private fun HardwareDisplayCard(
                     FilterChip(
                         selected = metadata.dateFormatCode == code,
                         onClick = { onSetTimeDisplay(code, metadata.use24HourFormat) },
-                        label = { Text(label) },
-                        enabled = enabled
+                        label = { Text(label) }
                     )
                 }
             }
@@ -438,7 +385,7 @@ private fun WeatherToolsCard(metadata: DeviceMetadataUiState, onPushWeather: (We
                     onPushWeather(draft)
                 }
             },
-            enabled = draft != null && !metadata.isPaused && metadata.weatherPushEnabled,
+            enabled = draft != null && metadata.weatherPushEnabled,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("推送天气到手环")

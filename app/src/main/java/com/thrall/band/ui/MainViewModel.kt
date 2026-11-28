@@ -6,7 +6,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.thrall.band.BandCompanionApp
 import com.thrall.band.ble.ConnectionState
-import com.thrall.band.ble.MediaPlaybackSnapshot
 import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.BandAlarm
@@ -96,9 +95,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
-
-    private val _lastTestNotifId = MutableStateFlow<Int?>(null)
-    val lastTestNotifId: StateFlow<Int?> = _lastTestNotifId.asStateFlow()
 
     fun syncNow() {
         if (_isSyncing.value) return
@@ -282,48 +278,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateNotificationPrefs(
-        enabled: Boolean,
-        vibrate: Boolean,
-        allowAllApps: Boolean,
-        allowedPackages: Set<String>
-    ) {
-        repository.preferences.update {
-            it.copy(
-                notifForwardEnabled = enabled,
-                notifVibrate = vibrate,
-                notifAllowAllApps = allowAllApps,
-                notifAllowedPackages = allowedPackages
-            )
-        }
+    fun updateNotificationPrefs(update: (DeviceMetadataUiState) -> DeviceMetadataUiState) {
+        repository.preferences.update(update)
     }
 
     fun setMusicBridgeEnabled(enabled: Boolean) {
         repository.preferences.update { it.copy(musicBridgeEnabled = enabled) }
-    }
-
-    fun sendTestNotification() {
-        viewModelScope.launch {
-            val id = repository.sendTestNotification(metadataState.value.notifVibrate)
-            if (id != null) {
-                _lastTestNotifId.value = id
-                _actionMessage.value = "已发送测试通知到表盘（可撤回）"
-            } else {
-                _actionMessage.value = "测试通知发送失败"
-            }
-        }
-    }
-
-    fun recallLastTestNotification() {
-        viewModelScope.launch {
-            val id = _lastTestNotifId.value ?: return@launch
-            if (repository.recallTestNotification(id)) {
-                _lastTestNotifId.compareAndSet(id, null)
-                _actionMessage.value = "已从手环撤回测试通知"
-            } else {
-                _actionMessage.value = "测试通知撤回失败"
-            }
-        }
     }
 
     fun pushWeather(draft: WeatherDraft) {
@@ -331,27 +291,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ok = repository.pushWeather(draft)
             _actionMessage.value = if (ok) "天气实况已同步至手环" else "天气推送失败"
         }
-    }
-
-    fun pushCurrentOrDemoMusic() {
-        viewModelScope.launch {
-            val snapshot = app.dailyToolsBridge.readCurrentMediaSnapshot()
-                ?: MediaPlaybackSnapshot("环 · 本地媒体", "蓝牙媒体控制已就绪", state = 3, maxVol = 15, curVol = 8)
-            val ok = repository.pushMusicSnapshot(snapshot)
-            _actionMessage.value = if (ok) "已同步媒体播放信息至手环" else "媒体播放信息推送失败"
-        }
-    }
-
-    fun clearBandMusic() {
-        viewModelScope.launch {
-            val ok = repository.pushMusicSnapshot(MediaPlaybackSnapshot("", "", state = 1, maxVol = 15, curVol = 0))
-            _actionMessage.value = if (ok) "已清除手环媒体播放信息" else "无法清除手环媒体播放信息"
-        }
-    }
-
-    fun setPaused(paused: Boolean) {
-        repository.setPaused(paused)
-        _actionMessage.value = if (paused) "已暂停蓝牙接管，可正常使用荣耀运动健康" else "已恢复手环伴侣连接"
     }
 
     fun refreshWatchFaces() {
@@ -491,15 +430,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateGoals(steps: Int, calories: Int, activeMinutes: Int) {
-        repository.updateGoals(steps, calories, activeMinutes)
-        _actionMessage.value = "目标已保存到本地"
-    }
+    private val _isSyncingGoals = MutableStateFlow(false)
+    val isSyncingGoals = _isSyncingGoals.asStateFlow()
 
     fun syncGoalsToBand(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int) {
+        if (!_isSyncingGoals.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            val ok = repository.syncGoalsToBand(stepGoal, calorieGoal, activeMinutesGoal)
-            _actionMessage.value = if (ok) "目标已同步至手环" else "目标已保存到本地，手环同步失败"
+            try {
+                val ok = repository.syncGoalsToBand(stepGoal, calorieGoal, activeMinutesGoal)
+                _actionMessage.value = if (ok) "目标已同步至手环" else "手环目标同步失败"
+            } finally {
+                _isSyncingGoals.value = false
+            }
         }
     }
 

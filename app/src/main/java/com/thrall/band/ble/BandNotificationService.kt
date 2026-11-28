@@ -22,9 +22,7 @@ class BandNotificationService : NotificationListenerService() {
         app.dailyToolsBridge.updateActiveListenerComponent(
             ComponentName(this, BandNotificationService::class.java)
         )
-        if (!app.connectionManager.isPaused()) {
-            app.connectionManager.ensureConnectedAsync()
-        }
+        app.connectionManager.ensureConnectedAsync()
     }
 
     override fun onListenerDisconnected() {

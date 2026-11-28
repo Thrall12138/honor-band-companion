@@ -14,7 +14,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -60,7 +59,6 @@ fun MainScreen(viewModel: MainViewModel) {
     val selectedWorkoutPaces by viewModel.selectedWorkoutPaces.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val actionMessage by viewModel.actionMessage.collectAsState()
-    val lastTestNotifId by viewModel.lastTestNotifId.collectAsState()
     val installedWatchFaces by viewModel.installedWatchFaces.collectAsState()
     val magicWfSlots by viewModel.magicWfSlots.collectAsState()
     val watchFaceProjects by viewModel.watchFaceProjects.collectAsState()
@@ -71,12 +69,13 @@ fun MainScreen(viewModel: MainViewModel) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var savedDetail by rememberSaveable { mutableStateOf<HealthMetric?>(null) }
     val detail = savedDetail?.takeUnless { it == HealthMetric.ACTIVITY }
-    var devicePage by rememberSaveable { mutableStateOf<DevicePage?>(null) }
+    var savedDevicePage by rememberSaveable { mutableStateOf<DevicePage?>(null) }
+    val devicePage = savedDevicePage?.takeUnless { it == DevicePage.MORE }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
     val homeScroll = rememberScrollState()
     val today = LocalDate.now()
     BackHandler(enabled = detail != null || devicePage != null) {
-        if (devicePage != null) devicePage = devicePage?.parent() else savedDetail = null
+        if (devicePage != null) savedDevicePage = devicePage.parent() else savedDetail = null
     }
     LaunchedEffect(selectedDate) { homeScroll.scrollTo(0) }
     if (showCalendar) {
@@ -105,7 +104,7 @@ fun MainScreen(viewModel: MainViewModel) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回首页")
                         }
                     } else if (devicePage != null) {
-                        IconButton(onClick = { devicePage = devicePage?.parent() }) {
+                        IconButton(onClick = { savedDevicePage = devicePage.parent() }) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                         }
                     }
@@ -114,10 +113,6 @@ fun MainScreen(viewModel: MainViewModel) {
                     if (selectedTab == 0) {
                         IconButton(onClick = { showCalendar = true }) {
                             Icon(Icons.Rounded.CalendarMonth, contentDescription = "按日期查看")
-                        }
-                    } else if (selectedTab == 2 && devicePage == null) {
-                        IconButton(onClick = { devicePage = DevicePage.MORE }) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "更多工具")
                         }
                     }
                 }
@@ -203,10 +198,9 @@ fun MainScreen(viewModel: MainViewModel) {
                     )
                     2 -> DeviceSettingsTab(
                         page = devicePage,
-                        onNavigate = { devicePage = it },
+                        onNavigate = { savedDevicePage = it },
                         connectionState = connectionState,
                         metadata = metadata,
-                        lastTestNotifId = lastTestNotifId,
                         isSyncing = isSyncing,
                         viewModel = viewModel
                     )

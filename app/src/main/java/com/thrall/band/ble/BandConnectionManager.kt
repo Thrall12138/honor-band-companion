@@ -38,7 +38,6 @@ enum class ConnectionState {
     CONNECTING,
     NEGOTIATING,
     READY,
-    PAUSED,
     PERMISSION_REQUIRED,
     BAND_NOT_FOUND
 }
@@ -87,9 +86,6 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     private var failedWriteGatt: BluetoothGatt? = null
 
     @Volatile
-    private var isYieldPaused: Boolean = false
-
-    @Volatile
     private var readyDeferred: CompletableDeferred<Boolean>? = null
 
     private var pendingCmdKey: Int? = null
@@ -99,24 +95,9 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     @Volatile
     private var pendingWriteDeferred: CompletableDeferred<Int>? = null
 
-    fun setPaused(paused: Boolean) {
-        isYieldPaused = paused
-        if (paused) {
-            Log.i(TAG, "BLE_YIELD_PAUSED")
-            disconnectInternal(ConnectionState.PAUSED)
-        } else {
-            Log.i(TAG, "BLE_YIELD_RESUMED")
-            _connectionState.value = ConnectionState.DISCONNECTED
-            ensureConnectedAsync()
-        }
-    }
-
-    fun isPaused(): Boolean = isYieldPaused
-
     fun ensureConnectedAsync() {
         val state = _connectionState.value
-        if (isYieldPaused ||
-            state == ConnectionState.READY ||
+        if (state == ConnectionState.READY ||
             state == ConnectionState.CONNECTING ||
             state == ConnectionState.NEGOTIATING
         ) {
@@ -130,10 +111,6 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     @SuppressLint("MissingPermission")
     override suspend fun ensureConnected(): Boolean {
         val existingDeferred = connectMutex.withLock {
-            if (isYieldPaused) {
-                _connectionState.value = ConnectionState.PAUSED
-                return false
-            }
             if (ContextCompat.checkSelfPermission(
                     context,
                     android.Manifest.permission.BLUETOOTH_CONNECT
@@ -174,7 +151,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
                 readyDeferred = deferred
                 _connectionState.value = ConnectionState.CONNECTING
                 mainHandler.post {
-                    if (readyDeferred !== deferred || isYieldPaused) {
+                    if (readyDeferred !== deferred) {
                         deferred.complete(false)
                         return@post
                     }
@@ -208,7 +185,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
         if (mbbPayload.size < 2) return null
         if (!ensureConnected()) return null
         return requestMutex.withLock {
-            if (_connectionState.value != ConnectionState.READY || isYieldPaused) return@withLock null
+            if (_connectionState.value != ConnectionState.READY) return@withLock null
             val activeGatt = gatt ?: return@withLock null
             val activeTx = txChar ?: return@withLock null
             val svc = mbbPayload[0].toInt() and 0xFF
@@ -238,7 +215,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     }
 
     override suspend fun sendNoReply(mbbPayload: ByteArray): Boolean {
-        if (mbbPayload.size < 2 || isYieldPaused || _connectionState.value != ConnectionState.READY) return false
+        if (mbbPayload.size < 2 || _connectionState.value != ConnectionState.READY) return false
         val activeGatt = gatt ?: return false
         val activeTx = txChar ?: return false
         return writeMbbPayload(activeGatt, activeTx, mbbPayload)
@@ -249,7 +226,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
         activeTx: BluetoothGattCharacteristic,
         mbbPayload: ByteArray
     ): Boolean = writeMutex.withLock {
-        if (gatt !== activeGatt || txChar !== activeTx || failedWriteGatt === activeGatt || isYieldPaused) {
+        if (gatt !== activeGatt || txChar !== activeTx || failedWriteGatt === activeGatt) {
             return@withLock false
         }
         failedWriteGatt = null
@@ -331,7 +308,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
             pendingWriteDeferred?.complete(BluetoothGatt.GATT_FAILURE)
             readyDeferred?.complete(false)
             readyDeferred = null
-            _connectionState.value = if (isYieldPaused) ConnectionState.PAUSED else targetState
+            _connectionState.value = targetState
         }
     }
 

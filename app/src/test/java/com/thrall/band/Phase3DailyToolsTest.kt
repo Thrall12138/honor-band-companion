@@ -12,7 +12,6 @@ import com.thrall.band.ble.TlvBuilder
 import com.thrall.band.ble.TlvCodec
 import com.thrall.band.ble.TlvCursor
 import com.thrall.band.ble.WeatherDraft
-import com.thrall.band.ble.protocol.DailyToolsProtocol
 import com.thrall.band.ble.protocol.MusicControlEventParsed
 import com.thrall.band.ble.protocol.SettingProtocol
 import kotlinx.coroutines.CompletableDeferred
@@ -25,7 +24,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,7 +58,7 @@ class Phase3DailyToolsTest {
         val transport = FakeBandTransport()
         val logs = mutableListOf<String>()
         val forwarder = NotificationForwarder(
-            transport, SELF_PACKAGE, { NotificationFilterConfig(enabled = true, vibrate = false) }, logs::add
+            transport, SELF_PACKAGE, { NotificationFilterConfig(enabled = true, vibrate = false) }, logInfo = logs::add
         )
 
         val id = requireNotNull(forwarder.onNotificationPosted(notification))
@@ -105,39 +103,35 @@ class Phase3DailyToolsTest {
     }
 
     @Test
-    fun testNotificationsUseFreshIdsAndCanBeRecalledWhenForwardingIsDisabled() = runTest {
+    fun lockedOnlyModeFiltersUnlockedPostsAndRechecksAfterConnecting() = runTest {
         val transport = FakeBandTransport()
-        transport.replyFor = { service, command ->
-            MbbPacket(service, command, byteArrayOf(), isEncrypted = false, errorCode = -1L)
-        }
-        val logs = mutableListOf<String>()
-        val forwarder = NotificationForwarder(transport, SELF_PACKAGE, { NotificationFilterConfig() }, logs::add)
+        var isLocked = false
+        var config = NotificationFilterConfig(enabled = true, onlyWhenLocked = true)
+        val forwarder = NotificationForwarder(transport, SELF_PACKAGE, { config }, isPhoneLocked = { isLocked }) {}
 
-        val first = requireNotNull(forwarder.sendTestNotification(vibrate = true))
-        val second = requireNotNull(forwarder.sendTestNotification(vibrate = false))
-        assertNotEquals(first, second)
-        assertTrue(forwarder.recallTestNotification(first))
-        assertTrue(forwarder.recallTestNotification(second))
+        assertNull(forwarder.onNotificationPosted(notification))
+        assertEquals(0, transport.connectionChecks)
 
-        assertArrayEquals(
-            DailyToolsProtocol.buildNotificationPush(
-                msgId = first,
-                messageType = 0x7F,
-                vibrate = true,
-                title = "环",
-                contact = "本地通知测试",
-                content = "手机与手环连接正常，可随时撤回",
-                sourcePackage = SELF_PACKAGE
-            ),
-            transport.writes[0].payload
-        )
-        assertEquals(0L, transport.writes[1].fields(0x02, 0x01).number(0x03))
-        assertNotificationDelete(transport.writes[2], first)
-        assertNotificationDelete(transport.writes[3], second)
-        assertEquals(
-            listOf("TEST_NOTIF_PUSH_OK", "TEST_NOTIF_PUSH_OK", "TEST_NOTIF_DELETE_OK ok=true", "TEST_NOTIF_DELETE_OK ok=true"),
-            logs
-        )
+        isLocked = true
+        val connection = CompletableDeferred<Unit>()
+        transport.beforeConnect = { connection.await() }
+        val post = async { forwarder.onNotificationPosted(notification) }
+        runCurrent()
+        assertEquals(1, transport.connectionChecks)
+        isLocked = false
+        connection.complete(Unit)
+        assertNull(post.await())
+        assertTrue(transport.writes.isEmpty())
+
+        isLocked = true
+        val id = requireNotNull(forwarder.onNotificationPosted(notification))
+        isLocked = false
+        assertTrue(forwarder.onNotificationRemoved(notification.key))
+        assertNotificationDelete(transport.writes.last(), id)
+
+        config = config.copy(onlyWhenLocked = false)
+        requireNotNull(forwarder.onNotificationPosted(notification.copy(key = "unlocked-post")))
+        assertEquals(3, transport.writes.size)
     }
 
     @Test
@@ -145,7 +139,7 @@ class Phase3DailyToolsTest {
         val transport = FakeBandTransport()
         val logs = mutableListOf<String>()
         val forwarder = NotificationForwarder(
-            transport, SELF_PACKAGE, { NotificationFilterConfig(enabled = true) }, logs::add
+            transport, SELF_PACKAGE, { NotificationFilterConfig(enabled = true) }, logInfo = logs::add
         )
 
         transport.connected = false
@@ -325,9 +319,11 @@ class Phase3DailyToolsTest {
         var connectionChecks = 0
             private set
         var replyFor: suspend (Int, Int) -> MbbPacket? = { service, command -> successReply(service, command) }
+        var beforeConnect: suspend () -> Unit = {}
 
         override suspend fun ensureConnected(): Boolean {
             connectionChecks++
+            beforeConnect()
             return connected
         }
 

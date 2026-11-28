@@ -6,7 +6,6 @@ import com.thrall.band.ble.BandDailyToolsBridge
 import com.thrall.band.ble.BandWeatherPusher
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.MbbPacket
-import com.thrall.band.ble.MediaPlaybackSnapshot
 import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.AlarmListRead
@@ -110,31 +109,13 @@ class BandRepository(
         }
     }
 
-    fun setPaused(paused: Boolean) {
-        preferences.update { it.copy(isPaused = paused) }
-        connectionManager.setPaused(paused)
-    }
-
-    fun updateGoals(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int) {
-        preferences.update {
-            it.copy(
-                stepGoal = stepGoal.coerceIn(1000, 30000),
-                calorieGoal = calorieGoal.coerceIn(100, 2000),
-                activeMinutesGoal = activeMinutesGoal.coerceIn(10, 180)
-            )
-        }
-    }
-
     suspend fun syncGoalsToBand(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int): Boolean {
-        updateGoals(stepGoal, calorieGoal, activeMinutesGoal)
-        val metadata = metadataState.value
-        if (!connectionManager.ensureConnected()) return false
-        return writeSetting(
-            HealthProtocol.buildSetMotionGoalRequest(
-                metadata.stepGoal, metadata.calorieGoal, activeMinutes = metadata.activeMinutesGoal
-            ),
-            "MOTION_GOAL"
-        )
+        val steps = stepGoal.coerceIn(1000, 30000)
+        val calories = calorieGoal.coerceIn(100, 2000)
+        val minutes = activeMinutesGoal.coerceIn(10, 180)
+        return writeHardwareSwitch(HealthProtocol.buildSetMotionGoalRequest(steps, calories, activeMinutes = minutes), "MOTION_GOAL") {
+            it.copy(stepGoal = steps, calorieGoal = calories, activeMinutesGoal = minutes)
+        }
     }
 
     suspend fun buildOfflineBackupJson(): String {
@@ -507,7 +488,7 @@ class BandRepository(
     internal suspend fun respondToWeatherRequest() = weatherOperations.withLock {
         val state = metadataState.value
         val age = System.currentTimeMillis() / 1000L - state.weatherUpdatedSec
-        if (!state.weatherPushEnabled || state.isPaused || state.weatherUpdatedSec == 0L || age !in 0..21_600L) return@withLock
+        if (!state.weatherPushEnabled || state.weatherUpdatedSec == 0L || age !in 0..21_600L) return@withLock
         BandWeatherPusher.pushWeather(
             connectionManager,
             WeatherDraft(
@@ -519,15 +500,6 @@ class BandRepository(
         )
         Unit
     }
-
-    suspend fun sendTestNotification(vibrate: Boolean): Int? =
-        dailyToolsBridge.notificationForwarder.sendTestNotification(vibrate)
-
-    suspend fun recallTestNotification(msgId: Int): Boolean =
-        dailyToolsBridge.notificationForwarder.recallTestNotification(msgId)
-
-    suspend fun pushMusicSnapshot(snapshot: MediaPlaybackSnapshot): Boolean =
-        dailyToolsBridge.musicController.pushPlaybackInfo(snapshot)
 
     private suspend fun writeSetting(request: ByteArray, marker: String): Boolean {
         val pkt = connectionManager.request(request)

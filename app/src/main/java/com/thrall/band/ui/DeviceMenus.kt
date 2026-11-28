@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -74,7 +75,7 @@ internal enum class DevicePage(val title: String) {
     HEART("连续测量心率"),
     APPS("应用管理"),
     WEATHER_ENTRY("填写天气"),
-    MORE("更多工具");
+    MORE(""); // Retained for navigation state saved by earlier versions.
 
     fun parent(): DevicePage? = when (this) {
         OXYGEN, HEART -> HEALTH
@@ -218,21 +219,22 @@ private fun SettingsRow(
 
 @Composable
 internal fun HeartRateSettings(metadata: DeviceMetadataUiState, viewModel: MainViewModel) {
-    val enabled = !metadata.isPaused
     var editing by remember { mutableStateOf<Boolean?>(null) }
     SettingsPanel {
-        SettingToggle("连续测量心率", metadata.heartMonitoring, enabled, onChange = viewModel::setHeartMonitoring)
+        SettingToggle("连续测量心率", metadata.heartMonitoring, onChange = viewModel::setHeartMonitoring)
+        SettingDivider()
+        SettingToggle("HRV 自动检测", metadata.hrvAutoDetectEnabled, onChange = viewModel::setHrvAutoDetect)
         SettingDivider()
         SettingsLabel("心率测量方式")
-        SettingChoice("智能", metadata.smartHeartRate == true, enabled && metadata.heartMonitoring,
+        SettingChoice("智能", metadata.smartHeartRate == true, metadata.heartMonitoring,
             "随活动状态调整测量频率") { viewModel.selectHeartMode(true) }
         SettingChoice("实时", metadata.continuousHrEnabled && metadata.smartHeartRate != true,
-            enabled && metadata.heartMonitoring, "提高测量频率，会增加耗电") { viewModel.selectHeartMode(false) }
+            metadata.heartMonitoring, "提高测量频率，会增加耗电") { viewModel.selectHeartMode(false) }
         SettingDivider()
         SettingsLabel("心率提醒")
-        SettingLink("心率过高提醒", thresholdLabel(metadata.heartHighAlert), enabled = enabled && metadata.heartHighAlert != null) { editing = true }
+        SettingLink("心率过高提醒", thresholdLabel(metadata.heartHighAlert), enabled = metadata.heartHighAlert != null) { editing = true }
         SettingDivider()
-        SettingLink("心率过低提醒", thresholdLabel(metadata.heartLowAlert), enabled = enabled && metadata.heartLowAlert != null) { editing = false }
+        SettingLink("心率过低提醒", thresholdLabel(metadata.heartLowAlert), enabled = metadata.heartLowAlert != null) { editing = false }
     }
     val high = editing
     if (high != null) {
@@ -286,22 +288,42 @@ internal fun NotificationSettings(metadata: DeviceMetadataUiState, viewModel: Ma
         }.distinctBy { it.first }.sortedWith { a, b -> collator.compare(a.second, b.second) }
     }
     SettingsPanel {
-        SettingToggle("消息通知", metadata.notifForwardEnabled) {
-            viewModel.updateNotificationPrefs(it, metadata.notifVibrate, metadata.notifAllowAllApps, metadata.notifAllowedPackages)
+        val enabled = metadata.notifForwardEnabled
+        SettingToggle("消息通知", enabled) { checked ->
+            viewModel.updateNotificationPrefs { it.copy(notifForwardEnabled = checked) }
         }
         SystemNotificationAccess()
+        SettingDivider()
+        SettingToggle("通知振动", metadata.notifVibrate, enabled) { checked ->
+            viewModel.updateNotificationPrefs { it.copy(notifVibrate = checked) }
+        }
+        SettingDivider()
+        SettingsLabel("转发时机")
+        Column(Modifier.selectableGroup()) {
+            SettingChoice("始终转发", !metadata.notifOnlyWhenLocked, enabled) {
+                viewModel.updateNotificationPrefs { it.copy(notifOnlyWhenLocked = false) }
+            }
+            SettingChoice("仅锁屏时转发", metadata.notifOnlyWhenLocked, enabled) {
+                viewModel.updateNotificationPrefs { it.copy(notifOnlyWhenLocked = true) }
+            }
+        }
+        SettingDivider()
+        SettingToggle("转发全部应用的通知", metadata.notifAllowAllApps, enabled) { checked ->
+            viewModel.updateNotificationPrefs { it.copy(notifAllowAllApps = checked) }
+        }
         SettingDivider()
         SettingsLabel("应用")
         if (apps.isEmpty()) {
             Text("暂无可列出的应用", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
         }
         for ((pkg, title) in apps) {
-            SettingToggle(title, metadata.notifAllowAllApps || pkg in metadata.notifAllowedPackages, metadata.notifForwardEnabled) { allowed ->
-                val previous = if (metadata.notifAllowAllApps) {
-                    metadata.notifAllowedPackages + apps.map { it.first }
-                } else metadata.notifAllowedPackages
-                viewModel.updateNotificationPrefs(metadata.notifForwardEnabled, metadata.notifVibrate, false,
-                    if (allowed) previous + pkg else previous - pkg)
+            SettingToggle(title, metadata.notifAllowAllApps || pkg in metadata.notifAllowedPackages, enabled) { allowed ->
+                viewModel.updateNotificationPrefs { settings ->
+                    val previous = if (settings.notifAllowAllApps) {
+                        settings.notifAllowedPackages + apps.map { it.first }
+                    } else settings.notifAllowedPackages
+                    settings.copy(notifAllowAllApps = false, notifAllowedPackages = if (allowed) previous + pkg else previous - pkg)
+                }
             }
             SettingDivider()
         }
@@ -309,14 +331,14 @@ internal fun NotificationSettings(metadata: DeviceMetadataUiState, viewModel: Ma
 }
 
 @Composable
-internal fun DeviceAlarmSettings(viewModel: MainViewModel, enabled: Boolean) {
+internal fun DeviceAlarmSettings(viewModel: MainViewModel) {
     val alarms by viewModel.deviceAlarms.collectAsState()
     val busy by viewModel.alarmBusy.collectAsState()
     var editing by remember { mutableStateOf<BandAlarm?>(null) }
     var adding by remember { mutableStateOf(false) }
     var confirmingEmpty by remember { mutableStateOf(false) }
     var confirmedEmpty by remember { mutableStateOf(false) }
-    LaunchedEffect(enabled) { if (enabled) viewModel.refreshAlarms() }
+    LaunchedEffect(Unit) { viewModel.refreshAlarms() }
 
     SettingsPanel {
         SettingsLabel("事务闹钟")
@@ -324,27 +346,27 @@ internal fun DeviceAlarmSettings(viewModel: MainViewModel, enabled: Boolean) {
         when (val current = alarms) {
             AlarmListRead.Unavailable -> {
                 if (!busy) Text("尚未读到手环闹钟列表", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-                SettingLink("读取手环闹钟", enabled = enabled && !busy, onClick = viewModel::refreshAlarms)
+                SettingLink("读取手环闹钟", enabled = !busy, onClick = viewModel::refreshAlarms)
             }
             AlarmListRead.EmptyUnconfirmed -> {
                 Text("请先在手环上确认事务闹钟列表为空。", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-                SettingLink("添加首个闹钟", enabled = enabled && !busy) { confirmingEmpty = true }
+                SettingLink("添加首个闹钟", enabled = !busy) { confirmingEmpty = true }
                 SettingDivider()
-                SettingLink("重新读取", enabled = enabled && !busy, onClick = viewModel::refreshAlarms)
+                SettingLink("重新读取", enabled = !busy, onClick = viewModel::refreshAlarms)
             }
             is AlarmListRead.Entries -> {
                 for (alarm in current.alarms.sortedWith(compareBy(BandAlarm::hour, BandAlarm::minute))) {
                     val time = String.format(Locale.ROOT, "%02d:%02d", alarm.hour, alarm.minute)
-                    SettingLink(time, alarm.enabled.settingStatus(), enabled = enabled && !busy,
+                    SettingLink(time, alarm.enabled.settingStatus(), enabled = !busy,
                         subtitle = alarm.name.ifEmpty { repeatLabel(alarm.repeatMask) }) { editing = alarm }
                     SettingDivider()
                 }
-                SettingLink("添加闹钟", enabled = enabled && !busy && current.alarms.size < AlarmProtocol.LIMIT) {
+                SettingLink("添加闹钟", enabled = !busy && current.alarms.size < AlarmProtocol.LIMIT) {
                     confirmedEmpty = false
                     adding = true
                 }
                 SettingDivider()
-                SettingLink("重新读取", enabled = enabled && !busy, onClick = viewModel::refreshAlarms)
+                SettingLink("重新读取", enabled = !busy, onClick = viewModel::refreshAlarms)
             }
         }
     }
