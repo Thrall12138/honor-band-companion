@@ -2,11 +2,15 @@
 
 An **offline-first**, zero-network-permission Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**.
 
-## Current build (v0.7.2)
+## Current build (v0.7.3)
 
 The debug build uses `com.thrall.band` and Room v3. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
 
-Alarm changes require a readable list from the wearable before writing an updated list. The application management page controls the wearable schedule switch. Automatic weather responses reuse the last manually supplied current conditions.
+The inner activity ring shows recorded exercise duration. Device settings refresh silently on success, and raise-to-wake writes are verified by reading the wearable state. Find Band sends the same start value as the official app.
+
+Alarm changes are based on a fresh read of the wearable list. If firmware returns the ambiguous `108001` status, confirm the wearable's event-alarm list is empty before adding the first alarm. Pressure synchronization falls back to the wearable's version 3 stress file when history frames provide no valid scores.
+
+Automatic weather responses reuse the last manually supplied current conditions. The [online weather design](docs/online-weather.md) specifies the provider, packet layouts, phone push and wearable refresh.
 
 ## Features
 

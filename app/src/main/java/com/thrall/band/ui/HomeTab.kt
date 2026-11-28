@@ -71,7 +71,6 @@ import com.thrall.band.ui.theme.HealthTeal
 import java.util.Locale
 
 internal enum class HealthMetric(val title: String) {
-    ACTIVITY("活动"),
     HEART_RATE("心率"),
     BLOOD_OXYGEN("血氧"),
     HRV("HRV"),
@@ -139,7 +138,7 @@ internal fun HomeTab(
             modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            HomeCard(onClick = { onOpenDetail(HealthMetric.ACTIVITY) }) {
+            HomeCard {
                 Text("活动", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 ActivityRingsSummary(day, metadata, ringSize)
             }
@@ -155,14 +154,14 @@ private fun HealthDay.recentReadings(metric: String, validRange: IntRange): List
     minutes.asSequence().filter { it.metricCode == metric && it.valueInt in validRange }.map { it.valueInt }.toList().takeLast(36)
 
 @Composable
-internal fun ActivityRingsSummary(day: HealthDay, metadata: DeviceMetadataUiState, ringSize: Dp) {
+private fun ActivityRingsSummary(day: HealthDay, metadata: DeviceMetadataUiState, ringSize: Dp) {
     val steps = day.steps
     val calories = day.calories
-    val minutes = day.activeMinutes
+    val duration = day.workoutDurationSec
     val scores = listOf(
         (steps ?: 0).toFloat() / metadata.stepGoal.coerceAtLeast(1) to HealthBlue,
         (calories ?: 0).toFloat() / metadata.calorieGoal.coerceAtLeast(1) to HealthOrange,
-        (minutes ?: 0).toFloat() / metadata.activeMinutesGoal.coerceAtLeast(1) to HealthTeal
+        (duration ?: 0L) / (metadata.activeMinutesGoal.coerceAtLeast(1) * 60f) to HealthTeal
     )
     Row(
         Modifier.fillMaxWidth(),
@@ -183,8 +182,7 @@ internal fun ActivityRingsSummary(day: HealthDay, metadata: DeviceMetadataUiStat
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             RingLegend("步数", steps?.let { "$it / ${metadata.stepGoal} 步" }, HealthBlue)
             RingLegend("活动热量", calories?.let { "$it 千卡" }, HealthOrange)
-            val distance = day.distanceMeters?.let { String.format(Locale.US, "%.2f km", it / 1000f) }
-            RingLegend("中高强度", listOfNotNull(minutes?.let { "$it 分钟" }, distance).joinToString(" · ").ifEmpty { null }, HealthTeal)
+            RingLegend("锻炼时长", duration?.let(::formatWorkoutDuration), HealthTeal)
         }
     }
 }
@@ -202,18 +200,18 @@ private fun RingLegend(label: String, value: String?, color: Color) {
 
 @Composable
 private fun HomeCard(
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Card(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
+    val cardModifier = modifier.fillMaxWidth()
+    val shape = RoundedCornerShape(24.dp)
+    val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    val body: @Composable ColumnScope.() -> Unit = {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
+    if (onClick == null) Card(modifier = cardModifier, shape = shape, colors = colors, content = body)
+    else Card(onClick, cardModifier, shape = shape, colors = colors, content = body)
 }
 
 @Composable

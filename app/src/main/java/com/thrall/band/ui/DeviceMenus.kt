@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.AlarmProtocol
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.data.DeviceMetadataUiState
@@ -313,41 +314,66 @@ internal fun DeviceAlarmSettings(viewModel: MainViewModel, enabled: Boolean) {
     val busy by viewModel.alarmBusy.collectAsState()
     var editing by remember { mutableStateOf<BandAlarm?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var confirmingEmpty by remember { mutableStateOf(false) }
+    var confirmedEmpty by remember { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (enabled) viewModel.refreshAlarms() }
 
-    val current = alarms
     SettingsPanel {
         SettingsLabel("事务闹钟")
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-        when {
-            current == null -> {
+        when (val current = alarms) {
+            AlarmListRead.Unavailable -> {
                 if (!busy) Text("尚未读到手环闹钟列表", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
                 SettingLink("读取手环闹钟", enabled = enabled && !busy, onClick = viewModel::refreshAlarms)
             }
-            else -> {
-                for (alarm in current.sortedWith(compareBy(BandAlarm::hour, BandAlarm::minute))) {
+            AlarmListRead.EmptyUnconfirmed -> {
+                Text("请先在手环上确认事务闹钟列表为空。", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+                SettingLink("添加首个闹钟", enabled = enabled && !busy) { confirmingEmpty = true }
+                SettingDivider()
+                SettingLink("重新读取", enabled = enabled && !busy, onClick = viewModel::refreshAlarms)
+            }
+            is AlarmListRead.Entries -> {
+                for (alarm in current.alarms.sortedWith(compareBy(BandAlarm::hour, BandAlarm::minute))) {
                     val time = String.format(Locale.ROOT, "%02d:%02d", alarm.hour, alarm.minute)
                     SettingLink(time, alarm.enabled.settingStatus(), enabled = enabled && !busy,
                         subtitle = alarm.name.ifEmpty { repeatLabel(alarm.repeatMask) }) { editing = alarm }
                     SettingDivider()
                 }
-                SettingLink("添加闹钟", enabled = enabled && !busy && current.size < AlarmProtocol.LIMIT) { adding = true }
+                SettingLink("添加闹钟", enabled = enabled && !busy && current.alarms.size < AlarmProtocol.LIMIT) {
+                    confirmedEmpty = false
+                    adding = true
+                }
+                SettingDivider()
+                SettingLink("重新读取", enabled = enabled && !busy, onClick = viewModel::refreshAlarms)
             }
         }
+    }
+    if (confirmingEmpty) {
+        AlertDialog(
+            onDismissRequest = { confirmingEmpty = false },
+            title = { Text("手环上没有事务闹钟？") },
+            text = { Text("保存会写入整份事务闹钟列表。请先在手环上确认列表为空。") },
+            confirmButton = { TextButton(onClick = {
+                confirmedEmpty = true
+                confirmingEmpty = false
+                adding = true
+            }) { Text("已确认，继续添加") } },
+            dismissButton = { TextButton(onClick = { confirmingEmpty = false }) { Text("取消") } }
+        )
     }
     if (editing != null || adding) {
         val previous = editing
         AlarmDialog(
-            previous,
+            previous, busy,
             dismiss = { editing = null; adding = false },
-            save = {
-                viewModel.changeAlarm(previous, it)
-                editing = null
-                adding = false
+            save = { updated ->
+                viewModel.changeAlarm(previous, updated, confirmedEmpty) {
+                    editing = null
+                    adding = false
+                }
             },
             delete = {
-                viewModel.changeAlarm(previous, null)
-                editing = null
+                viewModel.changeAlarm(previous, null, confirmedEmpty = false) { editing = null }
             }
         )
     }
@@ -360,7 +386,7 @@ private fun repeatLabel(mask: Int): String =
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AlarmDialog(previous: BandAlarm?, dismiss: () -> Unit, save: (BandAlarm) -> Unit, delete: () -> Unit) {
+private fun AlarmDialog(previous: BandAlarm?, busy: Boolean, dismiss: () -> Unit, save: (BandAlarm) -> Unit, delete: () -> Unit) {
     var hour by remember(previous) { mutableStateOf((previous?.hour ?: 7).toString().padStart(2, '0')) }
     var minute by remember(previous) { mutableStateOf((previous?.minute ?: 0).toString().padStart(2, '0')) }
     var name by remember(previous) { mutableStateOf(previous?.name.orEmpty()) }
@@ -371,10 +397,11 @@ private fun AlarmDialog(previous: BandAlarm?, dismiss: () -> Unit, save: (BandAl
     val mm = minute.toIntOrNull()?.takeIf { it in 0..59 }
     val validName = name == previous?.name || name.encodeToByteArray().size <= 24
     AlertDialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = { if (!busy) dismiss() },
         title = { Text(if (previous == null) "添加闹钟" else "编辑闹钟") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(hour, { hour = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f),
                         label = { Text("小时") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -390,19 +417,19 @@ private fun AlarmDialog(previous: BandAlarm?, dismiss: () -> Unit, save: (BandAl
                         FilterChip(selected = repeat and bit != 0, onClick = { repeat = repeat xor bit }, label = { Text(day) })
                     }
                 }
-                if (previous != null) TextButton(onClick = { confirmDelete = true }) { Text("删除闹钟") }
+                if (previous != null) TextButton(enabled = !busy, onClick = { confirmDelete = true }) { Text("删除闹钟") }
             }
         },
         confirmButton = {
-            TextButton(enabled = hh != null && mm != null && validName, onClick = {
+            TextButton(enabled = !busy && hh != null && mm != null && validName, onClick = {
                 if (hh != null && mm != null) save(BandAlarm(previous?.id ?: 0, hh, mm, enabled, repeat, name))
             }) { Text("保存") }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } }
+        dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("取消") } }
     )
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("删除这个闹钟？") },
-            confirmButton = { TextButton(onClick = delete) { Text("删除") } },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; delete() }) { Text("删除") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
     }
 }

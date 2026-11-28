@@ -8,6 +8,7 @@ import com.thrall.band.BandCompanionApp
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.MediaPlaybackSnapshot
 import com.thrall.band.ble.WeatherDraft
+import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.ble.protocol.MagicWfInfoParsed
 import com.thrall.band.ble.protocol.UploadProgress
@@ -140,13 +141,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _findBandBusy = MutableStateFlow(false)
+    internal val findBandBusy = _findBandBusy.asStateFlow()
+
     fun findBand(ring: Boolean) {
+        if (!_findBandBusy.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            val ok = repository.findBand(ring)
-            _actionMessage.value = if (ok) {
-                if (ring) "手环正在震动响铃" else "已停止手环查找"
-            } else {
-                "查找指令未响应"
+            try {
+                val ok = repository.findBand(ring)
+                _actionMessage.value = when {
+                    !ok -> "手环未确认查找指令"
+                    ring -> "手环已接收查找指令"
+                    else -> "手环已确认停止查找"
+                }
+            } finally {
+                _findBandBusy.value = false
             }
         }
     }
@@ -161,7 +170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshHardwareSwitches() {
         viewModelScope.launch {
             val ok = repository.refreshHardwareSwitches()
-            _actionMessage.value = if (ok) "已读取手环开关状态" else "无法读取手环开关状态"
+            if (!ok) _actionMessage.value = "无法读取手环开关状态"
         }
     }
 
@@ -227,22 +236,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val _deviceAlarms = MutableStateFlow<List<BandAlarm>?>(null)
+    private val _deviceAlarms = MutableStateFlow<AlarmListRead>(AlarmListRead.Unavailable)
     internal val deviceAlarms = _deviceAlarms.asStateFlow()
     private val _alarmBusy = MutableStateFlow(false)
     internal val alarmBusy = _alarmBusy.asStateFlow()
 
-    fun refreshAlarms() = updateAlarmList(repository::readAlarms)
+    fun refreshAlarms() = updateAlarmList {
+        _deviceAlarms.value = repository.readAlarms()
+    }
 
-    internal fun changeAlarm(original: BandAlarm?, updated: BandAlarm?) =
-        updateAlarmList { repository.changeAlarm(original, updated) }
+    internal fun changeAlarm(original: BandAlarm?, updated: BandAlarm?, confirmedEmpty: Boolean, onSaved: () -> Unit) =
+        updateAlarmList {
+            val result = repository.changeAlarm(original, updated, confirmedEmpty)
+            _deviceAlarms.value = result.read
+            _actionMessage.value = result.message
+            if (result.saved) onSaved()
+        }
 
-    private fun updateAlarmList(operation: suspend () -> List<BandAlarm>?) {
+    private fun updateAlarmList(operation: suspend () -> Unit) {
         if (!_alarmBusy.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
             try {
-                _deviceAlarms.value = operation()
-                if (_deviceAlarms.value == null) _actionMessage.value = "手环未返回可确认的闹钟列表"
+                operation()
             } finally {
                 _alarmBusy.value = false
             }

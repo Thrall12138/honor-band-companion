@@ -1,5 +1,6 @@
 package com.thrall.band.ble.protocol
 
+import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.TlvCodec
 import com.thrall.band.ble.TlvCursor
 
@@ -12,10 +13,28 @@ internal data class BandAlarm(
     val name: String
 )
 
+internal sealed interface AlarmListRead {
+    data class Entries(val alarms: List<BandAlarm>) : AlarmListRead
+    data object EmptyUnconfirmed : AlarmListRead
+    data object Unavailable : AlarmListRead
+}
+
 internal object AlarmProtocol {
     const val LIMIT = 14
+    private const val STATUS_EMPTY_UNCONFIRMED = 108001L
 
     fun readRequest(): ByteArray = TlvCodec.buildMessage(0x08, 0x03) { putEmpty(0x01) }
+
+    fun readResult(packet: MbbPacket?): AlarmListRead {
+        if (packet == null || packet.isEncrypted) return AlarmListRead.Unavailable
+        if (packet.errorCode == STATUS_EMPTY_UNCONFIRMED) return AlarmListRead.EmptyUnconfirmed
+        if (packet.errorCode >= 0 && packet.errorCode != SettingProtocol.STATUS_SUCCESS) return AlarmListRead.Unavailable
+        return parseList(packet.body)?.let { AlarmListRead.Entries(it) } ?: AlarmListRead.Unavailable
+    }
+
+    fun nextId(alarms: List<BandAlarm>): Int =
+        ((alarms.maxOfOrNull(BandAlarm::id) ?: 0) + 1).takeIf { it <= 255 }
+            ?: (1..255).first { candidate -> alarms.none { it.id == candidate } }
 
     fun writeRequest(alarms: List<BandAlarm>): ByteArray = TlvCodec.buildMessage(0x08, 0x01) {
         require(alarms.size <= LIMIT && alarms.map { it.id }.distinct().size == alarms.size)

@@ -49,8 +49,9 @@ class Phase1ProtocolAndUploadTest {
         assertHex("01 09 01 01 01", SettingProtocol.buildSetScreenAutoLightRequest(true))
         assertHex("01 09 01 01 00", SettingProtocol.buildSetScreenAutoLightRequest(false))
         assertHex("01 43 01 01 00", SettingProtocol.buildGetScreenAutoLightRequest())
-        assertEquals(1 to 0, SettingProtocol.parseScreenAutoLightState(hex("01 01 01 02 01 00")))
-        assertHex("01 46 01 01 02", SettingProtocol.buildFindBandRequest(true))
+        assertEquals(false, SettingProtocol.parseScreenAutoLightState(hex("01 01 00 02 01 00")))
+        assertEquals(true, SettingProtocol.parseScreenAutoLightState(hex("01 01 00 02 01 01")))
+        assertHex("01 46 01 01 01", SettingProtocol.buildFindBandRequest(true))
         assertHex("01 46 01 01 00", SettingProtocol.buildFindBandRequest(false))
         assertHex("01 9A 01 01 1F 02 01 1F 03 00", SettingProtocol.buildQueryDeviceSwitchStatusRequest())
         assertEquals(

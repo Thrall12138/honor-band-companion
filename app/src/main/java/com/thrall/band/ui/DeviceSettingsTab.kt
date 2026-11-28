@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -137,9 +138,10 @@ internal fun DeviceSettingsTab(
                 }
                 DevicePage.ALARMS -> DeviceAlarmSettings(viewModel, enabled)
                 DevicePage.FIND -> SettingsPanel {
-                    SettingLink("让手环响铃", enabled = enabled) { viewModel.findBand(true) }
+                    val busy by viewModel.findBandBusy.collectAsState()
+                    SettingLink("让手环响铃", enabled = enabled && !busy) { viewModel.findBand(true) }
                     SettingDivider()
-                    SettingLink("停止手环响铃", enabled = enabled) { viewModel.findBand(false) }
+                    SettingLink("停止手环响铃", enabled = enabled && !busy) { viewModel.findBand(false) }
                 }
                 DevicePage.MORE -> {
                     SettingsPanel {

@@ -1,6 +1,8 @@
 package com.thrall.band
 
 import com.thrall.band.ble.TlvBuilder
+import com.thrall.band.ble.MbbPacket
+import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.AlarmProtocol
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.ble.protocol.HealthProtocol
@@ -24,6 +26,10 @@ class DeviceMenuProtocolTest {
         assertNull(AlarmProtocol.parseList(encoded.copyOfRange(2, encoded.size - 1)))
         val statusOnly = TlvBuilder().putU32BE(0x7F, 108001).toByteArray()
         assertNull(AlarmProtocol.parseList(statusOnly))
+        assertEquals(AlarmListRead.EmptyUnconfirmed, AlarmProtocol.readResult(MbbPacket(8, 3, statusOnly, false, 108001)))
+        assertEquals(AlarmListRead.Unavailable, AlarmProtocol.readResult(MbbPacket(8, 3, statusOnly, true, 108001)))
+        assertEquals(1, AlarmProtocol.nextId(emptyList()))
+        assertEquals(5, AlarmProtocol.nextId(alarms))
     }
 
     @Test

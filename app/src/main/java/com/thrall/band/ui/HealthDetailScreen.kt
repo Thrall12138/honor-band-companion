@@ -49,7 +49,6 @@ import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.HealthDay
 import com.thrall.band.data.HealthDayWindow
 import com.thrall.band.data.HrvSampleEntity
-import com.thrall.band.data.IntensityStateEntity
 import com.thrall.band.data.WorkoutDetailPointEntity
 import com.thrall.band.data.WorkoutPaceEntity
 import com.thrall.band.data.WorkoutSummaryEntity
@@ -88,11 +87,6 @@ internal fun HealthDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         when (metric) {
-            HealthMetric.ACTIVITY -> {
-                ActivityOverviewCard(day, metadata)
-                HourlyStepsCard(day, window)
-                IntensityStateCard(day.intensity)
-            }
             HealthMetric.HEART_RATE -> MinuteLineCard(day, window, "DYNAMIC_HEART_RATE", 30..220,
                 "心率曲线", " bpm", HealthHeartCoral)
             HealthMetric.BLOOD_OXYGEN -> MinuteLineCard(day, window, "BLOOD_OXYGEN", 70..100,
@@ -123,12 +117,6 @@ internal fun HealthDetailScreen(
     }
 }
 
-
-@Composable
-private fun ActivityOverviewCard(day: HealthDay, metadata: DeviceMetadataUiState) {
-    if (day.steps == null && day.calories == null && day.activeMinutes == null) return
-    DetailCard("活动概览") { ActivityRingsSummary(day, metadata, 92.dp) }
-}
 
 @Composable
 private fun GoalSummaryCard(title: String, value: Int?, goal: Int, unit: String) {
@@ -410,41 +398,6 @@ private fun HrvTrendStats(label: String, values: List<Float>, modifier: Modifier
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-    }
-}
-
-@Composable
-private fun IntensityStateCard(intensityStates: List<IntensityStateEntity>) {
-    val byMotionType = remember(intensityStates) { intensityStates.groupBy { it.motionType }.toSortedMap() }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("活动状态分布", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (intensityStates.isEmpty()) {
-                Text(
-                    "当天暂无活动状态记录",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                val activeSeconds = intensityStates.sumOf { (it.endEpochSec - it.startEpochSec).coerceAtLeast(0L) }
-                Text(
-                    String.format(Locale.US, "已同步 %d 段 · 活动总计 %.1f 分钟", intensityStates.size, activeSeconds / 60.0),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                for ((motionType, intervals) in byMotionType) {
-                    val seconds = intervals.sumOf { (it.endEpochSec - it.startEpochSec).coerceAtLeast(0L) }
-                    Text(
-                        String.format(Locale.US, "活动类型 %d · %d 段 · %.1f 分钟", motionType, intervals.size, seconds / 60.0),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
     }
 }
 

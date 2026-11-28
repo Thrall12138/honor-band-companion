@@ -1,12 +1,19 @@
 package com.thrall.band
 
+import com.thrall.band.ble.BandTransport
+import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.TlvBuilder
+import com.thrall.band.ble.protocol.StressFileDownloader
+import com.thrall.band.ble.protocol.StressFileProtocol
 import com.thrall.band.ble.protocol.StressProtocol
 import com.thrall.band.ble.protocol.StressReading
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.runBlocking
+import java.nio.ByteBuffer
 
 class StressProtocolTest {
     @Test
@@ -40,5 +47,61 @@ class StressProtocolTest {
         assertEquals(listOf(StressReading(epoch, 42)), frame.readings)
         assertEquals(frame, StressProtocol.parseFrame(TlvBuilder().putBytes(0x81, body).toByteArray()))
         assertNull(StressProtocol.parseFrame(body.copyOf(body.size - 1)))
+    }
+
+    @Test
+    fun stressFileFallbackReassemblesMultipleWindowsAndReadsTheRecordedScore() = runBlocking {
+        val epoch = 1_790_000_043L
+        val file = ByteBuffer.allocate(48 + 66)
+            .putLong(0, 66)
+            .putShort(10, 3)
+            .putInt(48, (epoch - 60).toInt())
+            .putInt(52, epoch.toInt())
+            .put(60, 42)
+            .array()
+        val transport = StressDownloadTransport(file)
+        assertEquals(listOf(StressReading(epoch, 42)), StressFileDownloader(transport).read(epoch - 100, epoch))
+        assertEquals(listOf(0, 64), transport.offsets)
+        assertArrayEquals(StressFileProtocol.close(7, true), transport.finished)
+        assertNull(StressFileProtocol.parseScores(file.copyOf(file.size - 1)))
+    }
+
+    private class StressDownloadTransport(private val file: ByteArray) : BandTransport {
+        override val incomingPackets = MutableSharedFlow<MbbPacket>(extraBufferCapacity = 8)
+        val offsets = mutableListOf<Int>()
+        var finished: ByteArray? = null
+
+        override suspend fun ensureConnected() = true
+
+        override suspend fun request(mbbPayload: ByteArray, timeoutMs: Long): MbbPacket {
+            val command = mbbPayload[1].toInt()
+            val fields = TlvBuilder()
+            when (command) {
+                1 -> fields.putByte(3, 7).putU32BE(4, file.size.toLong())
+                3 -> fields.putByte(1, 7).putU16BE(3, 32).putU32BE(4, 64)
+                else -> error("Unexpected request $command")
+            }
+            return MbbPacket(0x2C, command, fields.toByteArray(), false, -1)
+        }
+
+        override suspend fun sendNoReply(mbbPayload: ByteArray): Boolean {
+            when (mbbPayload[1].toInt()) {
+                4 -> {
+                    val size = ByteBuffer.wrap(mbbPayload, 7, 4).int
+                    val start = ByteBuffer.wrap(mbbPayload, 13, 4).int
+                    offsets += start
+                    for (relative in (0 until size step 32).reversed()) {
+                        val offset = start + relative
+                        val length = minOf(32, size - relative)
+                        val chunk = ByteBuffer.allocate(6 + length)
+                            .put(7).putInt(offset).put((relative / 32).toByte()).put(file, offset, length).array()
+                        incomingPackets.emit(MbbPacket(0x2C, 5, chunk, false, -1))
+                    }
+                }
+                6 -> finished = mbbPayload
+                else -> error("Unexpected send")
+            }
+            return true
+        }
     }
 }

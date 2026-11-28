@@ -194,7 +194,7 @@ object SettingProtocol {
     }
 
     fun buildFindBandRequest(ring: Boolean): ByteArray = TlvCodec.buildMessage(SVC_SETTING, CMD_FIND_BAND) {
-        putByte(0x01, if (ring) 0x02 else 0x00)
+        putByte(0x01, if (ring) 0x01 else 0x00)
     }
 
     fun buildSetTimeDisplayRequest(dateFormat: Int = 1, timeFormat: Int = 2): ByteArray =
@@ -205,9 +205,9 @@ object SettingProtocol {
             }
         }
 
-    fun parseScreenAutoLightState(body: ByteArray): Pair<Int, Int>? {
+    fun parseScreenAutoLightState(body: ByteArray): Boolean? {
         val fields = readByteFields(body, 2) ?: return null
-        return fields[0] to fields[1]
+        return fields[1].takeIf { it in 0..1 }?.let { it == 1 }
     }
 
     fun buildSetScreenAutoLightRequest(enabled: Boolean): ByteArray =

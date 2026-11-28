@@ -9,6 +9,7 @@ import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.MediaPlaybackSnapshot
 import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.ble.protocol.CommonUploadEngine
+import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.AlarmProtocol
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.ble.protocol.DailyToolsProtocol
@@ -21,6 +22,7 @@ import com.thrall.band.ble.protocol.MagicWfInfoParsed
 import com.thrall.band.ble.protocol.SciSleepFrameParsed
 import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
 import com.thrall.band.ble.protocol.SettingProtocol
+import com.thrall.band.ble.protocol.StressFileDownloader
 import com.thrall.band.ble.protocol.StressProtocol
 import com.thrall.band.ble.protocol.StressReading
 import com.thrall.band.ble.protocol.UploadProgress
@@ -47,6 +49,8 @@ data class SyncReport(
     val summaryMarker: String
 )
 
+internal data class AlarmEditResult(val read: AlarmListRead, val message: String, val saved: Boolean = false)
+
 class BandRepository(
     private val dao: BandDao,
     private val watchFaceDao: WatchFaceDao,
@@ -71,7 +75,9 @@ class BandRepository(
     private val watchFaceProjectWrites = Mutex()
     private val workoutDetailSync = Mutex()
     private val alarmWrites = Mutex()
+    private val findBandCommands = Mutex()
     private val weatherOperations = Mutex()
+    private val stressFileDownloader = StressFileDownloader(connectionManager)
 
     fun observeWatchFaceProjects(): Flow<List<WatchFaceProjectEntity>> = watchFaceDao.observeAllProjects()
     fun observeWorkoutDetailPoints(recordId: Int): Flow<List<WorkoutDetailPointEntity>> = dao.observeWorkoutDetailPoints(recordId)
@@ -151,12 +157,13 @@ class BandRepository(
 
     suspend fun stopFindPhoneRing(): Boolean = dailyToolsBridge.stopFindPhoneRinging()
 
-    suspend fun findBand(ring: Boolean): Boolean {
-        if (!connectionManager.ensureConnected()) return false
-        val pkt = connectionManager.request(SettingProtocol.buildFindBandRequest(ring)) ?: return false
-        val ok = pkt.errorCode < 0 || pkt.errorCode == SettingProtocol.STATUS_SUCCESS
-        Log.i(TAG, "FIND_BAND ok=$ok status=${pkt.errorCode}")
-        return ok
+    suspend fun findBand(ring: Boolean): Boolean = findBandCommands.withLock {
+        if (!connectionManager.ensureConnected()) return@withLock false
+        if (ring) {
+            val state = connectionManager.request(SettingProtocol.buildGetFindWearStateRequest(), timeoutMs = 3_000L)
+            Log.i(TAG, "FIND_BAND_STATE status=${state?.errorCode} state=${state?.let { SettingProtocol.parseFindWearState(it.body) }}")
+        }
+        writeSetting(SettingProtocol.buildFindBandRequest(ring), "FIND_BAND")
     }
 
     suspend fun syncTimeNow(): Boolean {
@@ -267,10 +274,13 @@ class BandRepository(
         return result
     }
 
-    suspend fun setScreenAutoLight(enabled: Boolean): Boolean =
-        writeHardwareSwitch(SettingProtocol.buildSetScreenAutoLightRequest(enabled), "SCREEN_AUTO_LIGHT") {
-            it.copy(screenAutoLight = enabled)
-        }
+    suspend fun setScreenAutoLight(enabled: Boolean): Boolean = hardwareSwitches.withLock {
+        if (!connectionManager.ensureConnected()) return@withLock false
+        if (!writeSetting(SettingProtocol.buildSetScreenAutoLightRequest(enabled), "SCREEN_AUTO_LIGHT")) return@withLock false
+        val actual = readScreenAutoLight()
+        if (actual != null) preferences.update { it.copy(screenAutoLight = actual) }
+        actual == enabled
+    }
 
     suspend fun setActivityRemind(enabled: Boolean): Boolean =
         writeHardwareSwitch(HealthProtocol.buildSetActivityRemindRequest(enabled), "ACTIVITY_REMIND") {
@@ -337,30 +347,51 @@ class BandRepository(
         }
     }
 
-    internal suspend fun readAlarms(): List<BandAlarm>? = alarmWrites.withLock {
-        if (!connectionManager.ensureConnected()) return@withLock null
+    internal suspend fun readAlarms(): AlarmListRead = alarmWrites.withLock {
+        if (!connectionManager.ensureConnected()) return@withLock AlarmListRead.Unavailable
         readAlarmsFromBand()
     }
 
-    private suspend fun readAlarmsFromBand(): List<BandAlarm>? {
-        val reply = connectionManager.request(AlarmProtocol.readRequest()) ?: return null
-        return if (reply.isReadableReply()) AlarmProtocol.parseList(reply.body) else null
+    private suspend fun readAlarmsFromBand(): AlarmListRead {
+        val reply = connectionManager.request(AlarmProtocol.readRequest())
+        val result = AlarmProtocol.readResult(reply)
+        Log.i(TAG, "ALARM_LIST_READ status=${reply?.errorCode} count=${(result as? AlarmListRead.Entries)?.alarms?.size}")
+        return result
     }
 
-    internal suspend fun changeAlarm(expected: BandAlarm?, changed: BandAlarm?): List<BandAlarm>? = alarmWrites.withLock {
-        if (!connectionManager.ensureConnected()) return@withLock null
-        val current = readAlarmsFromBand() ?: return@withLock null
-        if (expected != null && expected !in current) return@withLock null
+    internal suspend fun changeAlarm(
+        expected: BandAlarm?,
+        changed: BandAlarm?,
+        confirmedEmpty: Boolean
+    ): AlarmEditResult = alarmWrites.withLock {
+        if (!connectionManager.ensureConnected()) {
+            return@withLock AlarmEditResult(AlarmListRead.Unavailable, "请连接手环后再保存闹钟")
+        }
+        val before = readAlarmsFromBand()
+        val current = when (before) {
+            is AlarmListRead.Entries -> before.alarms
+            AlarmListRead.EmptyUnconfirmed -> if (confirmedEmpty && expected == null) emptyList()
+                else return@withLock AlarmEditResult(before, "请先核对手环上的事务闹钟列表")
+            AlarmListRead.Unavailable -> return@withLock AlarmEditResult(before, "无法读取手环闹钟，保存失败")
+        }
         val next = if (expected == null) {
-            if (changed == null || current.size >= AlarmProtocol.LIMIT) return@withLock null
-            val id = (0 until AlarmProtocol.LIMIT).firstOrNull { candidate -> current.none { it.id == candidate } }
-                ?: return@withLock null
-            current + changed.copy(id = id)
+            if (changed == null || current.size >= AlarmProtocol.LIMIT) {
+                return@withLock AlarmEditResult(before, "手环事务闹钟已达上限")
+            }
+            current + changed.copy(id = AlarmProtocol.nextId(current))
         } else {
+            if (expected !in current) return@withLock AlarmEditResult(before, "手环上的闹钟已变化，请重新打开编辑")
             current.mapNotNull { if (it.id == expected.id) changed?.copy(id = expected.id) else it }
         }
-        if (!writeSetting(AlarmProtocol.writeRequest(next), "ALARM_LIST")) return@withLock null
-        readAlarmsFromBand()
+        if (!writeSetting(AlarmProtocol.writeRequest(next), "ALARM_LIST")) {
+            return@withLock AlarmEditResult(readAlarmsFromBand(), "手环未确认闹钟变更")
+        }
+        val after = readAlarmsFromBand()
+        if (after is AlarmListRead.Entries && after.alarms.toSet() == next.toSet()) {
+            AlarmEditResult(after, if (changed == null) "已删除手环闹钟" else "已保存到手环", saved = true)
+        } else {
+            AlarmEditResult(after, "手环已接收变更，回读未能确认", saved = true)
+        }
     }
 
     private suspend fun writeHardwareSwitch(
@@ -383,9 +414,7 @@ class BandRepository(
 
     suspend fun refreshHardwareSwitches(): Boolean = hardwareSwitches.withLock {
         if (!connectionManager.ensureConnected()) return@withLock false
-        val autoLightState = connectionManager.request(SettingProtocol.buildGetScreenAutoLightRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { SettingProtocol.parseScreenAutoLightState(it.body) }
+        val autoLightState = readScreenAutoLight()
         val switchStatus = queryDeviceSwitchStatus()
         val autoOk = autoLightState != null
         val switchOk = switchStatus != null
@@ -419,7 +448,7 @@ class BandRepository(
         if (anyOk) {
             preferences.update {
                 it.copy(
-                    screenAutoLight = autoLightState?.let { state -> state.first == 1 } ?: it.screenAutoLight,
+                    screenAutoLight = autoLightState ?: it.screenAutoLight,
                     dndEnabled = switchStatus?.let { status -> (status.valMask and 0x04) != 0 } ?: it.dndEnabled,
                     activityRemindEnabled = activityRemind?.enabled ?: it.activityRemindEnabled,
                     continuousHrEnabled = heartRate?.continuousMeasure ?: it.continuousHrEnabled,
@@ -442,6 +471,11 @@ class BandRepository(
         Log.i(TAG, "HEALTH_SWITCHES_OK hr=$hrOk spo2=$spo2Ok sleep=$sleepOk hrv=$hrvOk remind=$remindOk")
         anyOk
     }
+
+    private suspend fun readScreenAutoLight(): Boolean? =
+        connectionManager.request(SettingProtocol.buildGetScreenAutoLightRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { SettingProtocol.parseScreenAutoLightState(it.body) }
 
     suspend fun queryDeviceSwitchStatus(): DeviceSwitchStatusParsed? {
         val pkt = connectionManager.request(SettingProtocol.buildQueryDeviceSwitchStatusRequest())
@@ -734,23 +768,25 @@ class BandRepository(
     }
 
     private suspend fun syncStressHistory(startSec: Long, endSec: Long) {
-        val reply = connectionManager.request(StressProtocol.buildIndexRequest(startSec, endSec)) ?: return
-        if (!reply.isReadableReply()) {
-            Log.i(TAG, "STRESS_HISTORY_UNAVAILABLE status=${reply.errorCode}")
-            return
-        }
-        val indices = StressProtocol.parseIndices(reply.body) ?: return
         val readings = mutableMapOf<Long, Pair<StressReading, Int>>()
+        fun collect(reading: StressReading, index: Int) {
+            if (reading.epochSec !in startSec..endSec) return
+            val minute = reading.epochSec / 60 * 60
+            val previous = readings[minute]?.first
+            if (previous == null || reading.epochSec >= previous.epochSec) readings[minute] = reading to index
+        }
+        val reply = connectionManager.request(StressProtocol.buildIndexRequest(startSec, endSec))
+        val indices = reply?.takeIf { it.isReadableReply() }?.let { StressProtocol.parseIndices(it.body) }.orEmpty()
         for (index in indices.take(128)) {
             val packet = connectionManager.request(StressProtocol.buildFrameRequest(index)) ?: break
             if (!packet.isReadableReply()) continue
             val frame = StressProtocol.parseFrame(packet.body)?.takeIf { it.index == index } ?: continue
-            for (reading in frame.readings) {
-                if (reading.epochSec !in startSec..endSec) continue
-                val minute = reading.epochSec / 60 * 60
-                val previous = readings[minute]?.first
-                if (previous == null || reading.epochSec >= previous.epochSec) readings[minute] = reading to index
-            }
+            frame.readings.forEach { collect(it, index) }
+        }
+        if (readings.isEmpty()) {
+            val fileReadings = stressFileDownloader.read(startSec, endSec)
+            fileReadings?.forEach { collect(it, 0) }
+            Log.i(TAG, "STRESS_HISTORY_FILE fallbackStatus=${reply?.errorCode} records=${fileReadings?.size}")
         }
         if (readings.isNotEmpty()) {
             dao.upsertMinuteSamples(readings.map { (minute, reading) ->
