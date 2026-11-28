@@ -87,6 +87,7 @@ internal fun HealthDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         when (metric) {
+            HealthMetric.ACTIVITY -> Unit
             HealthMetric.HEART_RATE -> MinuteLineCard(day, window, "DYNAMIC_HEART_RATE", 30..220,
                 "心率曲线", " bpm", HealthHeartCoral)
             HealthMetric.BLOOD_OXYGEN -> MinuteLineCard(day, window, "BLOOD_OXYGEN", 70..100,

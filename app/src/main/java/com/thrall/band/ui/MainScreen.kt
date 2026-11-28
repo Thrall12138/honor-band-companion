@@ -69,13 +69,14 @@ fun MainScreen(viewModel: MainViewModel) {
     val watchFaceStudioState = rememberWatchFaceStudioState(metadata)
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var detail by rememberSaveable { mutableStateOf<HealthMetric?>(null) }
+    var savedDetail by rememberSaveable { mutableStateOf<HealthMetric?>(null) }
+    val detail = savedDetail?.takeUnless { it == HealthMetric.ACTIVITY }
     var devicePage by rememberSaveable { mutableStateOf<DevicePage?>(null) }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
     val homeScroll = rememberScrollState()
     val today = LocalDate.now()
     BackHandler(enabled = detail != null || devicePage != null) {
-        if (devicePage != null) devicePage = devicePage?.parent() else detail = null
+        if (devicePage != null) devicePage = devicePage?.parent() else savedDetail = null
     }
     LaunchedEffect(selectedDate) { homeScroll.scrollTo(0) }
     if (showCalendar) {
@@ -100,7 +101,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 title = { Text(detail?.title ?: devicePage?.title ?: titles[selectedTab], fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     if (detail != null) {
-                        IconButton(onClick = { detail = null }) {
+                        IconButton(onClick = { savedDetail = null }) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回首页")
                         }
                     } else if (devicePage != null) {
@@ -173,7 +174,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         HealthDayControls(selectedDate, today, viewModel::shiftHistoryDay)
                         val metric = detail
                         if (metric == null) {
-                            HomeTab(currentDay, metadata, homeScroll) { detail = it }
+                            HomeTab(currentDay, metadata, homeScroll) { savedDetail = it }
                         } else {
                             HealthDetailScreen(
                                 metric, currentDay, metadata, selectedWorkoutId, selectedWorkoutPoints, selectedWorkoutPaces,

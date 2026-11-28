@@ -71,6 +71,7 @@ import com.thrall.band.ui.theme.HealthTeal
 import java.util.Locale
 
 internal enum class HealthMetric(val title: String) {
+    ACTIVITY("活动"), // Retained for saved navigation state from older installations.
     HEART_RATE("心率"),
     BLOOD_OXYGEN("血氧"),
     HRV("HRV"),

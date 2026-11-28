@@ -77,7 +77,7 @@ class BandRepository(
     private val alarmWrites = Mutex()
     private val findBandCommands = Mutex()
     private val weatherOperations = Mutex()
-    private val stressFileDownloader = StressFileDownloader(connectionManager)
+    private val stressFileDownloader = StressFileDownloader(connectionManager) { Log.i(TAG, it) }
 
     fun observeWatchFaceProjects(): Flow<List<WatchFaceProjectEntity>> = watchFaceDao.observeAllProjects()
     fun observeWorkoutDetailPoints(recordId: Int): Flow<List<WorkoutDetailPointEntity>> = dao.observeWorkoutDetailPoints(recordId)

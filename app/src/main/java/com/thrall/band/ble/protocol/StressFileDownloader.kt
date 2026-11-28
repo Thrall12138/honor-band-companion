@@ -1,6 +1,5 @@
 package com.thrall.band.ble.protocol
 
-import android.util.Log
 import com.thrall.band.ble.BandTransport
 import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.TlvCodec
@@ -108,14 +107,15 @@ internal object StressFileProtocol {
     }
 }
 
-internal class StressFileDownloader(private val transport: BandTransport) {
+internal class StressFileDownloader(
+    private val transport: BandTransport,
+    private val report: (String) -> Unit = {}
+) {
     suspend fun read(startSec: Long, endSec: Long): List<StressReading>? = coroutineScope {
         val opened = transport.request(StressFileProtocol.open(startSec, endSec), timeoutMs = 5_000)
         val info = StressFileProtocol.parseFileInfo(opened)
-        if (info == null) {
-            Log.i("BandCompanion", "STRESS_FILE_UNAVAILABLE status=${opened?.errorCode}")
-            return@coroutineScope null
-        }
+        report("STRESS_FILE_OPEN status=${opened?.errorCode} size=${info?.size}")
+        if (info == null) return@coroutineScope null
         var received = false
         try {
             if (info.size == 0) {
@@ -123,10 +123,19 @@ internal class StressFileDownloader(private val transport: BandTransport) {
                 return@coroutineScope emptyList()
             }
             val parameters = transport.request(StressFileProtocol.negotiate(info.id), timeoutMs = 5_000)
-            val transfer = StressFileProtocol.parseTransferInfo(parameters, info.id) ?: return@coroutineScope null
-            val file = readFile(info, transfer) ?: return@coroutineScope null
+            val transfer = StressFileProtocol.parseTransferInfo(parameters, info.id)
+            report("STRESS_FILE_NEGOTIATE status=${parameters?.errorCode} transfer=$transfer")
+            if (transfer == null) return@coroutineScope null
+            val file = readFile(info, transfer)
+            report("STRESS_FILE_TRANSFER bytes=${file?.size}")
+            if (file == null) return@coroutineScope null
             received = true
-            StressFileProtocol.parseScores(file)
+            val readings = StressFileProtocol.parseScores(file)
+            if (readings == null && file.size >= 12) {
+                val header = ByteBuffer.wrap(file)
+                report("STRESS_FILE_FORMAT version=${header.getShort(10)} payloadSize=${header.getLong(0)}")
+            }
+            readings
         } finally {
             withContext(NonCancellable) {
                 transport.sendNoReply(StressFileProtocol.close(info.id, received))
@@ -164,7 +173,10 @@ internal class StressFileDownloader(private val transport: BandTransport) {
                         }
                         if (complete == true) break
                     }
-                    if (indices.size != count) return@withTimeoutOrNull null
+                    if (indices.size != count) {
+                        report("STRESS_FILE_WINDOW received=${indices.size} expected=$count start=$start")
+                        return@withTimeoutOrNull null
+                    }
                 }
                 file
             }
