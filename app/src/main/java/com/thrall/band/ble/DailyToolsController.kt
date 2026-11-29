@@ -252,11 +252,13 @@ object BandWeatherPusher {
     suspend fun pushWeather(
         transport: BandTransport,
         draft: WeatherDraft,
-        nowSec: Long = System.currentTimeMillis() / 1000L
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+        sendUnit: Boolean = true
     ): Boolean = weatherMutex.withLock {
         if (!transport.ensureConnected()) return@withLock false
-        val unitReply = transport.request(DailyToolsProtocol.buildTempUnitSet(draft.fahrenheit))
-        if (!unitReply.isReadableSuccess()) return@withLock false
+        if (sendUnit && !transport.request(DailyToolsProtocol.buildTempUnitSet(draft.fahrenheit)).isReadableSuccess()) {
+            return@withLock false
+        }
 
         val payload = DailyToolsProtocol.buildTodayWeatherPush(
             phenomenon = draft.phenomenon,
@@ -267,7 +269,7 @@ object BandWeatherPusher {
             highC = draft.highC.coerceIn(-60, 60),
             city = draft.city.ifBlank { "北京" },
             curC = draft.currentC.coerceIn(-60, 60),
-            unit = if (draft.fahrenheit) 1 else 0,
+            unit = 0,
             aqi = draft.aqi.coerceIn(0, 999),
             publishSec = nowSec
         )

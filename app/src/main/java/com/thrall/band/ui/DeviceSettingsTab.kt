@@ -66,6 +66,11 @@ internal fun DeviceSettingsTab(
     viewModel: MainViewModel
 ) {
     key(page) {
+        if (page in setOf(DevicePage.HEALTH, DevicePage.OXYGEN, DevicePage.HEART, DevicePage.SETTINGS, DevicePage.APPS)) {
+            LaunchedEffect(connectionState) {
+                if (connectionState == ConnectionState.READY) viewModel.refreshHardwareSwitches()
+            }
+        }
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -80,10 +85,12 @@ internal fun DeviceSettingsTab(
                         connectionState, metadata, isSyncing, paired, address,
                         viewModel::syncNow, viewModel::connectBand, viewModel::selectTargetBand
                     )
-                    DeviceMenuList(onNavigate)
+                    DeviceMenuList { destination ->
+                        if (destination == DevicePage.WEATHER) viewModel.enterWeatherPage()
+                        onNavigate(destination)
+                    }
                 }
                 DevicePage.HEALTH -> {
-                    LaunchedEffect(Unit) { viewModel.refreshHardwareSwitches() }
                     SettingsPanel {
                         SettingToggle("科学睡眠", metadata.sciSleepEnabled, onChange = viewModel::setSciSleep)
                         SettingDivider()
@@ -102,7 +109,6 @@ internal fun DeviceSettingsTab(
                 }
                 DevicePage.HEART -> HeartRateSettings(metadata, viewModel)
                 DevicePage.SETTINGS -> {
-                    LaunchedEffect(Unit) { viewModel.refreshHardwareSwitches() }
                     SettingsPanel {
                         SettingToggle("蓝牙断开提醒", metadata.disconnectReminder, onChange = viewModel::setDisconnectReminder)
                         SettingDivider()
@@ -120,17 +126,7 @@ internal fun DeviceSettingsTab(
                     SettingToggle("手环日程", metadata.scheduleEnabled, subtitle = "管理穿戴设备上的日程开关", onChange = viewModel::setScheduleEnabled)
                 }
                 DevicePage.NOTIFICATIONS -> NotificationSettings(metadata, viewModel)
-                DevicePage.WEATHER -> {
-                    SettingsPanel {
-                        SettingToggle("天气推送", metadata.weatherPushEnabled, subtitle = "使用最近手动推送的天气", onChange = viewModel::setWeatherPushEnabled)
-                        SettingDivider()
-                        SettingsLabel("气温单位")
-                        SettingChoice("°C", !metadata.weatherFahrenheit, metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(false) }
-                        SettingChoice("°F", metadata.weatherFahrenheit, metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(true) }
-                        SettingDivider()
-                        SettingLink("填写并推送天气", enabled = metadata.weatherPushEnabled) { onNavigate(DevicePage.WEATHER_ENTRY) }
-                    }
-                }
+                DevicePage.WEATHER -> OnlineWeatherSettings(metadata, viewModel) { onNavigate(DevicePage.WEATHER_ENTRY) }
                 DevicePage.WEATHER_ENTRY -> WeatherToolsCard(metadata, viewModel::pushWeather)
                 DevicePage.MUSIC -> SettingsPanel {
                     SettingToggle("手环控制手机音乐", metadata.musicBridgeEnabled, onChange = viewModel::setMusicBridgeEnabled)

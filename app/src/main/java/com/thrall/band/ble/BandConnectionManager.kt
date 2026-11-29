@@ -105,6 +105,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
 
     private val _incomingPackets = MutableSharedFlow<MbbPacket>(extraBufferCapacity = 64)
     override val incomingPackets: SharedFlow<MbbPacket> = _incomingPackets.asSharedFlow()
+    internal var onSessionPacket: ((BandSession, MbbPacket, Boolean) -> Unit)? = null
 
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var txChar: BluetoothGattCharacteristic? = null
@@ -491,9 +492,12 @@ class BandConnectionManager(private val context: Context) : BandTransport {
             return
         }
         if (current.phase != Phase.READY) return
-        _incomingPackets.tryEmit(packet)
+        val session = _session.value ?: return
         val key = (packet.serviceId shl 8) or packet.commandId
-        pendingReply.get()?.takeIf { it.gatt === current.gatt && it.key == key }?.result?.complete(packet)
+        val reply = pendingReply.get()?.takeIf { it.gatt === current.gatt && it.key == key && !it.result.isCompleted }
+        onSessionPacket?.invoke(session, packet, reply != null)
+        _incomingPackets.tryEmit(packet)
+        reply?.result?.complete(packet)
     }
 
     private fun inPhase(connection: BluetoothGatt, phase: Phase, block: (Link) -> Unit) {

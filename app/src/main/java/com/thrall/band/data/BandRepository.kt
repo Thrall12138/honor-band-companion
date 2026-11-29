@@ -5,17 +5,13 @@ import com.thrall.band.ble.BandConnectionManager
 import com.thrall.band.ble.BandSession
 import com.thrall.band.ble.BandTransport
 import com.thrall.band.ble.BandDailyToolsBridge
-import com.thrall.band.ble.BandWeatherPusher
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.MbbPacket
-import com.thrall.band.ble.WeatherDraft
 import androidx.room.withTransaction
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.AlarmProtocol
 import com.thrall.band.ble.protocol.BandAlarm
-import com.thrall.band.ble.protocol.DailyToolsProtocol
-import com.thrall.band.ble.protocol.DeviceSwitchStatusParsed
 import com.thrall.band.ble.protocol.HealthProtocol
 import com.thrall.band.ble.protocol.MagicDeployResult
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
@@ -72,12 +68,12 @@ class BandRepository internal constructor(
     val isFindPhoneRinging: StateFlow<Boolean> = dailyToolsBridge.isFindPhoneRinging
 
     private val hardwareSwitches = Mutex()
+    private val switchReports = mutableMapOf<BandSwitchGroup, Long>()
     private val sleepFrameWrites = Mutex()
     private val watchFaceProjectWrites = Mutex()
     private val workoutDetailSync = Mutex()
     private val alarmWrites = Mutex()
     private val findBandCommands = Mutex()
-    private val weatherOperations = Mutex()
     private val clockWrites = Mutex()
     internal suspend fun currentHealthDatabase(): AppDatabase = profiles.forTarget(connectionManager.target.value)
 
@@ -275,9 +271,12 @@ class BandRepository internal constructor(
 
     suspend fun setScreenAutoLight(enabled: Boolean): Boolean = hardwareSwitches.withLock {
         if (!connectionManager.ensureConnected()) return@withLock false
-        if (!writeSetting(SettingProtocol.buildSetScreenAutoLightRequest(enabled), "SCREEN_AUTO_LIGHT")) return@withLock false
-        val actual = readScreenAutoLight()
-        if (actual != null) preferences.update { it.copy(screenAutoLight = actual) }
+        val session = connectionManager.session.value ?: return@withLock false
+        val transport = connectionManager.transportFor(session)
+        if (!writeSetting(SettingProtocol.buildSetScreenAutoLightRequest(enabled), "SCREEN_AUTO_LIGHT", transport)) return@withLock false
+        val actual = transport.request(SettingProtocol.buildGetScreenAutoLightRequest())
+            ?.takeIf { it.isReadableReply() }
+            ?.let { SettingProtocol.parseScreenAutoLightState(it.body) }
         actual == enabled
     }
 
@@ -340,12 +339,6 @@ class BandRepository internal constructor(
             it.copy(scheduleEnabled = enabled)
         }
 
-    suspend fun setTemperatureUnit(fahrenheit: Boolean): Boolean = weatherOperations.withLock {
-        writeHardwareSwitch(DailyToolsProtocol.buildTempUnitSet(fahrenheit), "WEATHER_UNIT") {
-            it.copy(weatherFahrenheit = fahrenheit)
-        }
-    }
-
     internal suspend fun readAlarms(): AlarmListRead = alarmWrites.withLock {
         if (!connectionManager.ensureConnected()) return@withLock AlarmListRead.Unavailable
         readAlarmsFromBand()
@@ -399,8 +392,15 @@ class BandRepository internal constructor(
         update: (DeviceMetadataUiState) -> DeviceMetadataUiState
     ): Boolean = hardwareSwitches.withLock {
         if (!connectionManager.ensureConnected()) return@withLock false
-        val ok = writeSetting(request, marker)
-        if (ok) preferences.update(update)
+        val session = connectionManager.session.value ?: return@withLock false
+        val group = switchGroupForWrite(request)
+        val revision = synchronized(switchReports) { group?.let(switchReports::get) }
+        val reply = connectionManager.transportFor(session).request(request)
+        val ok = reply != null && !reply.isEncrypted && reply.errorCode == SettingProtocol.STATUS_SUCCESS
+        Log.i(TAG, "$marker ok=$ok status=${reply?.errorCode ?: -1}")
+        if (ok) synchronized(switchReports) {
+            if (connectionManager.session.value == session && group?.let(switchReports::get) == revision) preferences.update(update)
+        }
         ok
     }
 
@@ -419,116 +419,38 @@ class BandRepository internal constructor(
         return ok
     }
 
+    internal fun acceptSwitchReport(session: BandSession, packet: MbbPacket, isReply: Boolean) {
+        val report = decodeBandSwitchReport(packet) ?: return
+        synchronized(switchReports) {
+            if (connectionManager.session.value != session) return
+            switchReports[report.group] = (switchReports[report.group] ?: 0) + 1
+            preferences.update(report.apply)
+        }
+        Log.i(TAG, "BAND_SWITCH_STATUS group=${report.group} replied=$isReply")
+    }
+
     suspend fun refreshHardwareSwitches(): Boolean = hardwareSwitches.withLock {
         if (!connectionManager.ensureConnected()) return@withLock false
-        val autoLightState = readScreenAutoLight()
-        val switchStatus = queryDeviceSwitchStatus()
-        val autoOk = autoLightState != null
-        val switchOk = switchStatus != null
-        Log.i(TAG, "SWITCH_STATUS_OK autoLight=$autoOk switch9a=$switchOk")
-
-        val activityRemind = connectionManager.request(HealthProtocol.buildGetActivityRemindRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { HealthProtocol.parseActivityRemind(it.body) }
-        val heartRate = connectionManager.request(HealthProtocol.buildGetHeartRateSwitchStatusRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { HealthProtocol.parseHeartRateSwitchStatus(it.body) }
-        val spo2 = connectionManager.request(HealthProtocol.buildGetSpo2SwitchStatusRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { HealthProtocol.parseSpo2SwitchStatus(it.body) }
-        val sleep = connectionManager.request(HealthProtocol.buildGetSleepSwitchStatusRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { HealthProtocol.parseSleepSwitchStatus(it.body) }
-        val hrv = connectionManager.request(HealthProtocol.buildQueryHrvDetectionSwitchStatusRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { HealthProtocol.parseHrvDetectionSwitchStatus(it.body) }
-        val stress = connectionManager.request(HealthProtocol.buildGetStressSwitchStatusRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { HealthProtocol.parseStressSwitchStatus(it.body) }
-
-        val hrOk = heartRate != null
-        val spo2Ok = spo2 != null
-        val sleepOk = sleep != null
-        val hrvOk = hrv != null
-        val remindOk = activityRemind != null
-        val anyOk = autoOk || switchOk || hrOk || spo2Ok || sleepOk || hrvOk || remindOk || stress != null
-        if (anyOk) {
-            preferences.update {
-                it.copy(
-                    screenAutoLight = autoLightState ?: it.screenAutoLight,
-                    dndEnabled = switchStatus?.let { status -> (status.valMask and 0x04) != 0 } ?: it.dndEnabled,
-                    activityRemindEnabled = activityRemind?.enabled ?: it.activityRemindEnabled,
-                    continuousHrEnabled = heartRate?.continuousMeasure ?: it.continuousHrEnabled,
-                    periodicSpo2Enabled = spo2?.periodicSpo2 ?: it.periodicSpo2Enabled,
-                    sciSleepEnabled = sleep?.sleepMonitoring ?: it.sciSleepEnabled,
-                    hrvAutoDetectEnabled = hrv ?: it.hrvAutoDetectEnabled,
-                    disconnectReminder = switchStatus?.takeIf { status -> status.capMask and 1 != 0 }
-                        ?.let { status -> status.valMask and 1 != 0 } ?: it.disconnectReminder,
-                    scheduleEnabled = switchStatus?.takeIf { status -> status.capMask and 8 != 0 }
-                        ?.let { status -> status.valMask and 8 != 0 } ?: it.scheduleEnabled,
-                    stressMonitoring = stress ?: it.stressMonitoring,
-                    smartHeartRate = heartRate?.autoMeasure ?: it.smartHeartRate,
-                    heartHighAlert = heartRate?.let { reading -> if (reading.raiseRemind) reading.raiseValue else 0 }
-                        ?: it.heartHighAlert,
-                    heartLowAlert = heartRate?.let { reading -> if (reading.downRemind) reading.downValue else 0 }
-                        ?: it.heartLowAlert
-                )
-            }
-        }
-        Log.i(TAG, "HEALTH_SWITCHES_OK hr=$hrOk spo2=$spo2Ok sleep=$sleepOk hrv=$hrvOk remind=$remindOk")
-        anyOk
-    }
-
-    private suspend fun readScreenAutoLight(): Boolean? =
-        connectionManager.request(SettingProtocol.buildGetScreenAutoLightRequest())
-            ?.takeIf { it.isReadableReply() }
-            ?.let { SettingProtocol.parseScreenAutoLightState(it.body) }
-
-    suspend fun queryDeviceSwitchStatus(): DeviceSwitchStatusParsed? {
-        val pkt = connectionManager.request(SettingProtocol.buildQueryDeviceSwitchStatusRequest())
-            ?.takeIf { it.isReadableReply() } ?: return null
-        return SettingProtocol.parseDeviceSwitchStatus(pkt.body)
-    }
-
-    suspend fun pushWeather(draft: WeatherDraft): Boolean = weatherOperations.withLock {
-        if (!metadataState.value.weatherPushEnabled) return@withLock false
-        val ok = BandWeatherPusher.pushWeather(connectionManager, draft)
-        if (ok) {
-            preferences.update {
-                it.copy(
-                    weatherCity = draft.city,
-                    weatherPhenomenon = draft.phenomenon,
-                    weatherCurC = draft.currentC,
-                    weatherLowC = draft.lowC,
-                    weatherHighC = draft.highC,
-                    weatherFahrenheit = draft.fahrenheit,
-                    weatherAqi = draft.aqi,
-                    weatherUpdatedSec = System.currentTimeMillis() / 1000L
-                )
-            }
-        }
-        Log.i(TAG, "WEATHER_PUSH_OK ok=$ok")
-        ok
-    }
-
-    internal suspend fun respondToWeatherRequest() = weatherOperations.withLock {
-        val state = metadataState.value
-        val age = System.currentTimeMillis() / 1000L - state.weatherUpdatedSec
-        if (!state.weatherPushEnabled || state.weatherUpdatedSec == 0L || age !in 0..21_600L) return@withLock
-        BandWeatherPusher.pushWeather(
-            connectionManager,
-            WeatherDraft(
-                city = state.weatherCity, phenomenon = state.weatherPhenomenon, currentC = state.weatherCurC,
-                lowC = state.weatherLowC, highC = state.weatherHighC, fahrenheit = state.weatherFahrenheit,
-                aqi = state.weatherAqi
-            ),
-            nowSec = state.weatherUpdatedSec
+        val session = connectionManager.session.value ?: return@withLock false
+        val transport = connectionManager.transportFor(session)
+        val requests = listOf(
+            SettingProtocol.buildGetScreenAutoLightRequest(), SettingProtocol.buildQueryDeviceSwitchStatusRequest(),
+            HealthProtocol.buildGetActivityRemindRequest(), HealthProtocol.buildGetHeartRateSwitchStatusRequest(),
+            HealthProtocol.buildGetSpo2SwitchStatusRequest(), HealthProtocol.buildGetSleepSwitchStatusRequest(),
+            HealthProtocol.buildQueryHrvDetectionSwitchStatusRequest(), HealthProtocol.buildGetStressSwitchStatusRequest()
         )
-        Unit
+        var received = 0
+        // Each reply is applied on arrival by acceptSwitchReport alongside unsolicited status reports.
+        for (request in requests) {
+            val reply = transport.request(request, timeoutMs = 2500)
+            if (reply?.let(::decodeBandSwitchReport) != null) received++
+        }
+        Log.i(TAG, "HEALTH_SWITCHES_OK received=$received")
+        received > 0
     }
 
-    private suspend fun writeSetting(request: ByteArray, marker: String): Boolean {
-        val pkt = connectionManager.request(request)
+    private suspend fun writeSetting(request: ByteArray, marker: String, transport: BandTransport = connectionManager): Boolean {
+        val pkt = transport.request(request)
         val ok = pkt != null && !pkt.isEncrypted && pkt.errorCode == SettingProtocol.STATUS_SUCCESS
         Log.i(TAG, "$marker ok=$ok status=${pkt?.errorCode ?: -1}")
         return ok

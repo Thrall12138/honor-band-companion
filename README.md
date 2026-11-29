@@ -1,8 +1,8 @@
 # 环 (`com.thrall.band`)
 
-An **offline-first**, zero-network-permission Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**.
+An **offline-first** Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**. Weather can use an optional QWeather connection configured on the phone.
 
-## Current build (v0.8.0)
+## Current build (v0.8.1)
 
 The debug build uses `com.thrall.band` and Room v4. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
 
@@ -14,7 +14,9 @@ The inner activity ring shows recorded exercise duration. Device settings refres
 
 Alarm changes are based on a fresh read of the wearable list. If firmware returns the ambiguous `108001` status, confirm the wearable's event-alarm list is empty before adding the first alarm. Pressure synchronization falls back to the wearable's version 3 stress file when history frames provide no valid scores.
 
-Automatic weather responses reuse the last manually supplied current conditions. The [online weather design](docs/online-weather.md) specifies the provider, packet layouts, phone push and wearable refresh.
+Band reports update health monitoring and disconnect reminder settings as they arrive. Health and device settings pages also refresh when the band reconnects.
+
+In Device → Weather Push → QWeather Settings, enter the project API Host, an API key or JWT, and a city or select phone location. Current conditions and the forecast are pushed using the band’s weather protocol. [Weather configuration and protocol](docs/online-weather.md)
 
 ## Features
 

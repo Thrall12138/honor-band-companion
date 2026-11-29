@@ -32,12 +32,12 @@ internal class BandSyncCoordinator(
         _calendar.value = PhoneCalendar.current()
     }
 
-    fun start(scope: CoroutineScope) {
+    fun start(scope: CoroutineScope, onInitialized: (BandSession) -> Unit) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             connection.session.collectLatest { session ->
                 if (session != null) {
                     try {
-                        runSession(session)
+                        runSession(session, onInitialized)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
@@ -87,7 +87,7 @@ internal class BandSyncCoordinator(
         }
     }
 
-    private suspend fun runSession(session: BandSession) {
+    private suspend fun runSession(session: BandSession, onInitialized: (BandSession) -> Unit) {
         val work = SessionWork(session)
         active.value = work
         try {
@@ -120,6 +120,7 @@ internal class BandSyncCoordinator(
                 }
                 clockReady.await()
                 repository.prepareSync(session)
+                onInitialized(session)
                 for (ignored in work.wake) {
                     val datasets = work.take()
                     if (datasets.isNotEmpty()) work.finish(repository.syncDatasets(session, datasets))

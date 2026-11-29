@@ -25,6 +25,8 @@ import com.thrall.band.data.SyncDataset
 import com.thrall.band.data.SyncOutcome
 import com.thrall.band.watchface.MagicWfBinaryCompiler
 import com.thrall.band.watchface.MagicWfProjectSpec
+import com.thrall.band.weather.QWeatherAuth
+import com.thrall.band.weather.WeatherTrigger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +59,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pairedBands = app.connectionManager.pairedBands
     internal val targetBandAddress = app.connectionManager.target
     val metadataState: StateFlow<DeviceMetadataUiState> = repository.metadataState
+    internal val weatherSettings = app.weather.settings
+    internal val onlineWeather = app.weather.state
     val uploadProgress: StateFlow<UploadProgress> = repository.uploadProgress
     val isFindPhoneRinging: StateFlow<Boolean> = repository.isFindPhoneRinging
     val appearance = app.appearanceStore.state
@@ -301,12 +305,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setWeatherPushEnabled(enabled: Boolean) {
-        repository.preferences.update { it.copy(weatherPushEnabled = enabled) }
+        app.weather.setEnabled(enabled)
+    }
+
+    internal fun enterWeatherPage() = app.weather.request(WeatherTrigger.PAGE)
+    internal fun updateOnlineWeather() = app.weather.request(WeatherTrigger.MANUAL)
+    internal fun checkWeatherAfterLocationPermission() = app.weather.request(WeatherTrigger.ENABLE)
+
+    internal fun saveOnlineWeather(
+        host: String, auth: QWeatherAuth, city: String, location: Boolean, secret: String, tideStation: String,
+        onResult: (String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) { app.weather.save(host, auth, city, location, secret, tideStation) }
+            if (error == null) _actionMessage.value = "已保存和风天气设置"
+            onResult(error)
+        }
     }
 
     fun setTemperatureUnit(fahrenheit: Boolean) {
         viewModelScope.launch {
-            val ok = repository.setTemperatureUnit(fahrenheit)
+            val ok = app.weather.setUnit(fahrenheit)
             _actionMessage.value = if (ok) "已更新气温单位" else "手环未确认气温单位"
         }
     }
@@ -366,7 +385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pushWeather(draft: WeatherDraft) {
         viewModelScope.launch {
-            val ok = repository.pushWeather(draft)
+            val ok = app.weather.pushManual(draft)
             _actionMessage.value = if (ok) "天气实况已同步至手环" else "天气推送失败"
         }
     }

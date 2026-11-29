@@ -254,7 +254,7 @@ class Phase3DailyToolsTest {
             val unitFields = transport.writes[unit * 2].fields(0x0F, 0x05)
             val weather = transport.writes[unit * 2 + 1].fields(0x0F, 0x01)
             assertEquals(unit.toLong(), unitFields.number(0x01))
-            assertEquals(unit.toLong(), weather.number(0x0A))
+            assertEquals(0L, weather.number(0x0A))
             assertArrayEquals(byteArrayOf(0xFD.toByte()), weather.getValue(0x09))
             val range = fields(weather.getValue(0x85))
             assertArrayEquals(byteArrayOf(-60), range.getValue(0x06))
@@ -300,7 +300,7 @@ class Phase3DailyToolsTest {
         assertEquals(4, transport.writes.size)
         for (unit in 0..1) {
             assertEquals(unit.toLong(), transport.writes[unit * 2].fields(0x0F, 0x05).number(0x01))
-            assertEquals(unit.toLong(), transport.writes[unit * 2 + 1].fields(0x0F, 0x01).number(0x0A))
+            assertEquals(0L, transport.writes[unit * 2 + 1].fields(0x0F, 0x01).number(0x0A))
         }
     }
 

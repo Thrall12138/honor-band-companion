@@ -5,6 +5,13 @@ import com.thrall.band.ble.TlvCodec
 import com.thrall.band.ble.TlvCursor
 
 data class MusicControlEventParsed(val op: Int?, val vol: Int?)
+internal data class WeatherHour(val time: Long, val phenomenon: Int, val temperatureC: Int)
+internal data class WeatherDay(
+    val time: Long, val phenomenon: Int, val highC: Int, val lowC: Int,
+    val sunrise: Long?, val sunset: Long?, val moonrise: Long?, val moonset: Long?, val phase: Int?
+)
+internal data class WeatherTide(val time: Long, val high: Boolean, val centimeters: Int)
+internal data class WeatherTideStation(val name: String, val tides: List<WeatherTide>)
 
 object DailyToolsProtocol {
     private const val SVC_NOTIFICATION = 0x02
@@ -73,6 +80,48 @@ object DailyToolsProtocol {
     fun buildWeatherCapabilityQuery(): ByteArray =
         TlvCodec.buildMessage(SVC_WEATHER, 0x02) { putEmpty(0x01) }
 
+    internal fun weatherExtraQuery() = TlvCodec.buildMessage(SVC_WEATHER, 0x06) { putEmpty(1) }
+    internal fun weatherForecastQuery() = TlvCodec.buildMessage(SVC_WEATHER, 0x0A) { putEmpty(1) }
+    internal fun weatherForecastFlags(flags: Int) = TlvCodec.buildMessage(SVC_WEATHER, 0x09) { putByte(1, flags) }
+    internal fun weatherError(reason: Int, legacy: Boolean = false) =
+        TlvCodec.buildMessage(SVC_WEATHER, if (legacy) 0x07 else 0x0C) {
+            if (legacy) putByte(1, reason) else putContainer(0x81) { putByte(2, reason) }
+        }
+
+    internal fun weatherField(body: ByteArray, width: Int): Int? {
+        val cursor = TlvCursor(body)
+        var result: Int? = null
+        while (cursor.next()) if (cursor.tag == 1 && cursor.len == width) result = cursor.asInt()
+        return result.takeIf { cursor.valid }
+    }
+
+    internal fun weatherRequestType(body: ByteArray) = weatherField(body, 1)?.takeIf { it in 1..2 }
+    internal fun weatherPressure(whole: Int, decimals: Int) =
+        TlvCodec.buildMessage(SVC_WEATHER, 0x03) {
+            putU16BE(1, 1)
+            putU16BE(2, whole)
+            putByte(3, 1)
+            putU16BE(4, decimals)
+        }
+
+    internal fun weatherTides(station: WeatherTideStation) =
+        TlvCodec.buildMessage(SVC_WEATHER, 0x0B) {
+            putContainer(0x81) {
+                putContainer(0x82) {
+                    putUtf8(3, truncateUtf8ByBytes(station.name, 64))
+                    putContainer(0x84) {
+                        station.tides.forEach { tide ->
+                            putContainer(0x85) {
+                                putU32BE(6, tide.time)
+                                putByte(7, if (tide.high) 2 else 1)
+                                putU16BE(8, tide.centimeters)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
     fun buildTempUnitSet(fahrenheit: Boolean): ByteArray =
         TlvCodec.buildMessage(SVC_WEATHER, 0x05) { putByte(0x01, if (fahrenheit) 1 else 0) }
 
@@ -80,31 +129,64 @@ object DailyToolsProtocol {
         phenomenon: Int,
         dir: Int,
         level: Int,
-        pm25: Int,
-        lowC: Int,
-        highC: Int,
+        pm25: Int?,
+        lowC: Int?,
+        highC: Int?,
         city: String,
         curC: Int,
         unit: Int,
-        aqi: Int,
-        publishSec: Long,
+        aqi: Int?,
+        publishSec: Long?,
         source: String? = null
     ): ByteArray = TlvCodec.buildMessage(SVC_WEATHER, 0x01) {
         putContainer(0x81) {
             putByte(0x02, phenomenon)
             putU16BE(0x03, (dir shl 8) or (level and 0xFF))
         }
-        putU16BE(0x04, pm25)
+        if (pm25 == null) putEmpty(0x04) else putU16BE(0x04, pm25)
         putContainer(0x85) {
-            putI8(0x06, lowC)
-            putI8(0x07, highC)
+            if (lowC == null) putEmpty(0x06) else putI8(0x06, lowC)
+            if (highC == null) putEmpty(0x07) else putI8(0x07, highC)
         }
         putUtf8(0x08, city)
         putI8(0x09, curC)
         putByte(0x0A, unit)
-        putU16BE(0x0B, aqi)
-        putU32BE(0x0C, publishSec)
+        if (aqi == null) putEmpty(0x0B) else putU16BE(0x0B, aqi)
+        putWeatherTime(0x0C, publishSec)
         if (source != null) putUtf8(0x0E, source)
+    }
+
+    internal fun futureWeather(hours: List<WeatherHour>, days: List<WeatherDay>, astronomy: Int): ByteArray =
+        TlvCodec.buildMessage(SVC_WEATHER, 0x08) {
+            putContainer(0x81) {
+                hours.forEach { hour ->
+                    putContainer(0x82) {
+                        putU32BE(3, hour.time)
+                        putByte(4, hour.phenomenon)
+                        putI8(5, hour.temperatureC)
+                    }
+                }
+            }
+            putContainer(0x90) {
+                days.forEach { day ->
+                    putContainer(0x91) {
+                        putU32BE(0x12, day.time)
+                        putByte(0x13, day.phenomenon)
+                        putI8(0x14, day.highC)
+                        putI8(0x15, day.lowC)
+                        putWeatherTime(0x16, day.sunrise.takeIf { astronomy and 1 != 0 })
+                        putWeatherTime(0x17, day.sunset.takeIf { astronomy and 1 != 0 })
+                        putWeatherTime(0x1A, day.moonrise.takeIf { astronomy and 2 != 0 })
+                        putWeatherTime(0x1B, day.moonset.takeIf { astronomy and 2 != 0 })
+                        val phase = day.phase
+                        if (astronomy and 2 != 0 && phase != null) putByte(0x1E, phase) else putEmpty(0x1E)
+                    }
+                }
+            }
+        }
+
+    private fun TlvBuilder.putWeatherTime(tag: Int, epoch: Long?) {
+        if (epoch == null) putEmpty(tag) else putU32BE(tag, epoch)
     }
 
     fun buildMusicPlayInfo(singer: String, song: String, state: Int, maxVol: Int, curVol: Int): ByteArray =

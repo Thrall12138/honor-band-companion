@@ -113,6 +113,7 @@ class DevicePreferencesStore(context: Context) {
     fun update(transform: (DeviceMetadataUiState) -> DeviceMetadataUiState) {
         val updated = transform(_state.value)
         val next = updated.copy(notifAllowedPackages = updated.notifAllowedPackages.toSet())
+        if (next == _state.value) return
         prefs.edit().apply {
             putInt("battery_pct", next.batteryPercent ?: -1)
             putInt("charge_state", next.chargeState)

@@ -8,7 +8,6 @@ import com.thrall.band.ble.BandConnectionManager
 import com.thrall.band.ble.BandDailyToolsBridge
 import com.thrall.band.ble.BandConnectReason
 import com.thrall.band.ble.NotificationFilterConfig
-import com.thrall.band.ble.TlvCursor
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
 import com.thrall.band.data.AppDatabase
@@ -19,11 +18,10 @@ import com.thrall.band.data.DevicePreferencesStore
 import com.thrall.band.data.AppearanceStore
 import com.thrall.band.watchface.MagicWfAssetRenderer
 import com.thrall.band.watchface.WatchFaceAssetStore
+import com.thrall.band.weather.WeatherCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.launch
 
 class BandCompanionApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -49,6 +47,8 @@ class BandCompanionApp : Application() {
     lateinit var repository: BandRepository
         private set
     internal lateinit var syncCoordinator: BandSyncCoordinator
+        private set
+    internal lateinit var weather: WeatherCoordinator
         private set
 
     override fun onCreate() {
@@ -85,23 +85,25 @@ class BandCompanionApp : Application() {
             dailyToolsBridge = dailyToolsBridge,
             preferences = preferencesStore
         )
-        syncCoordinator = BandSyncCoordinator(this, connectionManager, repository).also { it.start(appScope) }
+        weather = WeatherCoordinator(this, connectionManager, preferencesStore, appScope).also { it.start() }
+        connectionManager.onSessionPacket = { session, packet, isReply ->
+            repository.acceptSwitchReport(session, packet, isReply)
+            weather.onPacket(session, packet)
+        }
+        syncCoordinator = BandSyncCoordinator(this, connectionManager, repository).also {
+            it.start(appScope, weather::onConnection)
+        }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
+                weather.foreground = true
                 syncCoordinator.refreshCalendar()
                 syncCoordinator.onForeground(appScope)
                 connectionManager.connectFrom(BandConnectReason.FOREGROUND)
             }
-        })
-        appScope.launch {
-            connectionManager.incomingPackets.collect { packet ->
-                if (!packet.isEncrypted && packet.serviceId == 0x0F && packet.commandId == 0x04) {
-                    val body = TlvCursor(packet.body)
-                    if (body.next() && body.tag == 0x01 && body.len == 1 && body.asInt() == 1) {
-                        repository.respondToWeatherRequest()
-                    }
-                }
+
+            override fun onStop(owner: LifecycleOwner) {
+                weather.foreground = false
             }
-        }
+        })
     }
 }
