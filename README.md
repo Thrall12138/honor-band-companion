@@ -2,7 +2,7 @@
 
 An **offline-first** Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**. Weather can use an optional QWeather connection configured on the phone.
 
-## Current build (v0.8.5)
+## Current build (v0.8.6)
 
 The debug build uses `com.thrall.band` and Room v4. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
 

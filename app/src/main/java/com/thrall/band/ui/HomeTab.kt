@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -232,11 +234,16 @@ private fun HomeCard(
 @Composable
 private fun TileRows(tiles: List<HealthTile>, columns: Int, onOpen: (HealthMetric) -> Unit) {
     for (row in tiles.chunked(columns)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             for (tile in row) {
                 HomeCard(
                     onClick = { onOpen(tile.metric) },
-                    modifier = Modifier.weight(1f).heightIn(min = if (tile.samples == null) 112.dp else 152.dp)
+                    modifier = Modifier.weight(1f)
+                        .heightIn(min = if (tile.samples == null) 112.dp else 152.dp)
+                        .fillMaxHeight()
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(tile.icon, contentDescription = null, tint = tile.color, modifier = Modifier.size(18.dp))
