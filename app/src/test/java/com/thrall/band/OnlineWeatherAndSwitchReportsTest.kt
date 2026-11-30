@@ -4,12 +4,19 @@ import com.thrall.band.ble.MbbPacket
 import com.thrall.band.ble.TlvBuilder
 import com.thrall.band.ble.TlvCursor
 import com.thrall.band.ble.protocol.DailyToolsProtocol
+import com.thrall.band.ble.protocol.WeatherDay
+import com.thrall.band.ble.protocol.WeatherHour
+import com.thrall.band.weather.WeatherObservation
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.decodeBandSwitchReport
 import com.thrall.band.weather.WeatherPlace
+import com.thrall.band.weather.bandForecastHours
 import com.thrall.band.weather.parseQWeather
+import com.thrall.band.weather.parseQWeatherHistory
 import com.thrall.band.weather.qWeatherHost
+import com.thrall.band.weather.retainYesterdayForecast
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,8 +24,73 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 class OnlineWeatherAndSwitchReportsTest {
+    @Test
+    fun bandForecastStartsAtCurrentHourAndRetainsEightLocalDays() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val hour = Instant.parse("2026-11-29T13:00:00Z").epochSecond
+        val weather = WeatherObservation(
+            hour + 600, 0, -9, 0, 0, null, null, null,
+            (1..24).map { WeatherHour(hour + it * 3600, 1, it) },
+            emptyList(), null, emptyList()
+        )
+        val hours = bandForecastHours(weather, zone, hour + 1500)
+        assertEquals((0..23).map { hour + it * 3600 }, hours.map { it.time })
+        assertEquals(-9, hours.first().temperatureC)
+        val day = WeatherDay(hour, 1, -3, -10, hour, hour, hour, hour, 6)
+        val packet = DailyToolsProtocol.futureWeather(hours, List(8) { day.copy(time = hour + it * 86400) }, 3)
+        assertEquals(696, packet.size)
+    }
+
+    @Test
+    fun historicalWeatherUsesTheRequestedLocalDateAndDaylightObservations() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val date = LocalDate.parse("2026-11-29")
+        val history = Json.parseToJsonElement("""
+            {"weatherDaily":{"date":"2026-11-29","tempMax":"-2","tempMin":"-9",
+              "sunrise":"07:00","moonPhase":"Waxing Gibbous"},
+             "weatherHourly":[{"time":"2026-11-29 01:00","icon":"150"},
+                 {"time":"2026-11-29 10:00","icon":"100"},{"time":"2026-11-29 11:00","icon":"100"}]}
+        """.trimIndent()).jsonObject
+        val previousDay = requireNotNull(parseQWeatherHistory(history, date, zone))
+        assertNull(parseQWeatherHistory(history, date.minusDays(1), zone))
+        val current = Json.parseToJsonElement("""
+            {"current":{"validTime":"2026-11-30T01:05Z","temperature":{"value":-5}}}
+        """.trimIndent()).jsonObject
+        val data = JsonObject(current + ("previousDay" to previousDay))
+        val observation = requireNotNull(parseQWeather(data, WeatherPlace("北京", 39.92, 116.41, zone.id),
+            Instant.parse("2026-11-30T02:00:00Z").epochSecond))
+        val day = observation.days.single()
+        assertEquals(-9, day.lowC)
+        assertEquals(0, day.phenomenon)
+        assertEquals(4, day.phase)
+        assertEquals(Instant.parse("2026-11-28T23:00:00Z").epochSecond, day.sunrise)
+    }
+
+    @Test
+    fun retainsOnlyThePreviousLocalCalendarDayAcrossSuccessiveRefreshes() {
+        val place = WeatherPlace("北京", 39.92, 116.41, "Asia/Shanghai")
+        val zone = ZoneId.of(place.zoneId)
+        val now = Instant.parse("2026-11-30T13:00:00Z").epochSecond
+        val response = Json.parseToJsonElement("""
+            {"current":{"validTime":"2026-11-30T12:55Z","temperature":{"value":-2}},
+             "daily":{"days":[{"forecastStartTime":"2026-11-29T16:00Z",
+                                "temperatureMax":{"value":3},"temperatureMin":{"value":-5}}]}}
+        """.trimIndent()).jsonObject
+        val old = Json.parseToJsonElement("""
+            {"daily":{"days":[{"forecastStartTime":"2026-11-27T16:00Z","temperatureMax":{"value":2},"temperatureMin":{"value":-7}},
+                             {"forecastStartTime":"2026-11-28T16:00Z","temperatureMax":{"value":1},"temperatureMin":{"value":-9}}]}}
+        """.trimIndent()).jsonObject
+        val refreshed = retainYesterdayForecast(response, old, zone, now)
+        val repeated = retainYesterdayForecast(response, refreshed, zone, now)
+        val weather = requireNotNull(parseQWeather(repeated, place, now))
+        assertEquals(listOf(1, 3), weather.days.map { it.highC })
+        assertEquals(-9, weather.days.first().lowC)
+    }
+
     @Test
     fun deviceReportChangesOnlyTheBitsThatWereReported() {
         val existing = DeviceMetadataUiState(disconnectReminder = true, dndEnabled = true, scheduleEnabled = false)
@@ -93,7 +165,7 @@ class OnlineWeatherAndSwitchReportsTest {
         val dayFields = fields(fields(forecast.getValue(0x90)).getValue(0x91))
         assertEquals(0xF8.toByte(), hourFields.getValue(5).single())
         assertEquals(0xF4.toByte(), dayFields.getValue(0x15).single())
-        assertEquals(0, dayFields.getValue(0x1A).size)
+        assertEquals(listOf<Byte>(0, 0, 0, 0), dayFields.getValue(0x1A).toList())
         val tide = requireNotNull(weather.tides)
         assertEquals(-30, tide.tides.single().centimeters)
         val packet = DailyToolsProtocol.weatherTides(tide)

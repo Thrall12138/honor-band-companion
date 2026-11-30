@@ -29,8 +29,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -54,10 +56,15 @@ internal class WeatherCoordinator(
         const val POWER_SENDER_PERMISSION = "com.hihonor.powergenie.receiverPermission"
         const val CACHE_FRESH_SEC = 1800L
         const val CACHE_MAX_SEC = 21600L
+        const val FORECAST_REFUSAL = 115001L
     }
 
     private data class Capabilities(val session: BandSession, val base: Int, val extra: Int, val astronomy: Int?)
-    private data class Delivery(val session: BandSession, val snapshotSec: Long, val fahrenheit: Boolean, val sentAt: Long)
+    private enum class DeliveryResult { FULL, CURRENT_ONLY, FORECAST_REFUSED, FAILED }
+    private data class Delivery(
+        val session: BandSession, val snapshotSec: Long, val fahrenheit: Boolean, val sentAt: Long,
+        val result: DeliveryResult
+    )
 
     private val store = WeatherSettingsStore(context)
     val settings = store.settings
@@ -68,6 +75,7 @@ internal class WeatherCoordinator(
     private var capabilities: Capabilities? = null
     private var delivery: Delivery? = null
     private var failedFetch: Triple<Long, Long, String>? = null
+    private var previousDayAttempt: Triple<Long, WeatherPlace, LocalDate>? = null
     @Volatile var foreground = false
 
     fun start() {
@@ -195,7 +203,8 @@ internal class WeatherCoordinator(
                 val client = QWeatherClient(config.host, config.auth, secret)
                 val place = locate(config, client)
                 if (!stillEnabled(config)) return
-                var cached = store.cache(config, place)?.takeIf { age(it) in 0..CACHE_MAX_SEC }
+                val previous = store.cache(config, place)
+                var cached = previous?.takeIf { age(it) in 0..CACHE_MAX_SEC }
                 var observation = cached?.let { parseQWeather(it.data, place, now()) }
                 var fallbackReason: String? = null
                 if (trigger == WeatherTrigger.MANUAL || cached == null || observation == null || age(cached) >= CACHE_FRESH_SEC) {
@@ -205,7 +214,8 @@ internal class WeatherCoordinator(
                             throw WeatherIssue(previousFailure.third, 0)
                         }
                         if (!stillEnabled(config)) return
-                        val json = client.fetch(place, config.tideStation)
+                        val raw = client.fetch(place, config.tideStation)
+                        val json = retainYesterdayForecast(raw, previous?.data, ZoneId.of(place.zoneId), now())
                         val fetched = parseQWeather(json, place, now()) ?: throw WeatherIssue("和风天气实况不完整", 0)
                         cached = CachedWeather(place, now(), json)
                         observation = fetched
@@ -218,26 +228,43 @@ internal class WeatherCoordinator(
                         fallbackReason = message
                     }
                 }
-                val snapshot = cached ?: return
-                val weather = observation ?: return
+                var snapshot = cached ?: return
+                var weather = observation ?: return
                 if (!stillEnabled(config)) return
-                val sent = if (session != null) deliveryLock.withLock {
-                    if (!stillEnabled(config) || connection.session.value != session) false
-                    else if (trigger == WeatherTrigger.PRESSURE) sendPressure(session, weather)
-                    else deliver(session, config, snapshot, weather, preferences.state.value.weatherFahrenheit,
+                if (trigger != WeatherTrigger.PRESSURE) {
+                    val enriched = addYesterdayIfMissing(client, config, place, snapshot.data, trigger)
+                    if (!stillEnabled(config)) return
+                    if (enriched != null) {
+                        val updated = parseQWeather(enriched, place, now())
+                        if (updated != null) {
+                            snapshot = snapshot.copy(data = enriched)
+                            weather = updated
+                            store.putCache(config, snapshot)
+                        }
+                    }
+                }
+                val result = if (session != null) deliveryLock.withLock {
+                    if (!stillEnabled(config) || connection.session.value != session) DeliveryResult.FAILED
+                    else if (trigger == WeatherTrigger.PRESSURE) {
+                        if (sendPressure(session, weather)) DeliveryResult.FULL else DeliveryResult.FAILED
+                    } else deliver(session, config, snapshot, weather, preferences.state.value.weatherFahrenheit,
                         force = trigger == WeatherTrigger.MANUAL)
-                } else false
+                } else DeliveryResult.FAILED
                 if (!stillEnabled(config)) return
                 val message = when {
                     trigger == WeatherTrigger.PRESSURE -> _state.value.message
+                    result == DeliveryResult.FORECAST_REFUSED -> if (fallbackReason == null) {
+                        "手环已收到实况，当前连接无法推送预报"
+                    } else "手环已收到缓存实况，当前连接无法推送预报"
                     fallbackReason != null -> "$fallbackReason，已使用缓存"
                     session == null -> "天气已更新，连接手环后推送"
-                    !sent -> "天气已更新，手环推送未完成"
-                    weather.hours.isEmpty() || weather.days.isEmpty() -> "已推送实况，部分预报暂不可用"
+                    result == DeliveryResult.FAILED -> "天气已更新，手环推送未完成"
+                    result == DeliveryResult.CURRENT_ONLY || weather.hours.isEmpty() || weather.days.isEmpty() ->
+                        "已推送实况，部分预报暂不可用"
                     else -> "已更新并推送到手环"
                 }
                 _state.value = OnlineWeatherState(city = place.name, observation = weather, message = message)
-                Log.i(TAG, "WEATHER_REFRESH trigger=$trigger sent=$sent hours=${weather.hours.size} days=${weather.days.size}")
+                Log.i(TAG, "WEATHER_REFRESH trigger=$trigger result=$result hours=${weather.hours.size} days=${weather.days.size}")
             } catch (e: IOException) {
                 if (!stillEnabled(config)) return
                 _state.value = _state.value.copy(message = weatherErrorMessage(e))
@@ -250,6 +277,27 @@ internal class WeatherCoordinator(
                 _state.value = _state.value.copy(busy = false)
             }
         }
+    }
+
+    private suspend fun addYesterdayIfMissing(
+        client: QWeatherClient, config: WeatherSettings, place: WeatherPlace,
+        data: JsonObject, trigger: WeatherTrigger
+    ): JsonObject? {
+        val zone = ZoneId.of(place.zoneId)
+        val now = now()
+        val date = Instant.ofEpochSecond(now).atZone(zone).toLocalDate().minusDays(1)
+        val attempt = Triple(config.revision, place, date)
+        if (hasWeatherDay(data, date, zone) || (trigger != WeatherTrigger.MANUAL && previousDayAttempt == attempt)) {
+            return null
+        }
+        previousDayAttempt = attempt
+        val row = try {
+            withTimeoutOrNull(4000) { client.fetchPreviousDay(place, date) }
+        } catch (_: IOException) {
+            null
+        }
+        Log.i(TAG, "WEATHER_PREVIOUS_DAY available=${row != null}")
+        return row?.let { JsonObject(data + ("previousDay" to it)) }
     }
 
     private suspend fun locate(config: WeatherSettings, client: QWeatherClient): WeatherPlace {
@@ -308,10 +356,10 @@ internal class WeatherCoordinator(
     private suspend fun deliver(
         session: BandSession, config: WeatherSettings, snapshot: CachedWeather, data: WeatherObservation, fahrenheit: Boolean,
         sendUnit: Boolean = true, force: Boolean = false
-    ): Boolean {
+    ): DeliveryResult {
         val previous = delivery
         if (!force && sendUnit && previous?.session == session && previous.snapshotSec == snapshot.fetchedAt &&
-            previous.fahrenheit == fahrenheit && now() - previous.sentAt in 0..5) return true
+            previous.fahrenheit == fahrenheit && now() - previous.sentAt in 0..5) return previous.result
         val transport = connection.transportFor(session)
         val caps = capabilities?.takeIf { it.session == session } ?: run {
             val base = transport.readMask(DailyToolsProtocol.buildWeatherCapabilityQuery(), 1) ?: 0xFF
@@ -319,11 +367,17 @@ internal class WeatherCoordinator(
             val astronomy = transport.readMask(DailyToolsProtocol.weatherForecastQuery(), 4)
             Capabilities(session, base, extra, astronomy).also { capabilities = it }
         }
-        if (!stillEnabled(config) || connection.session.value != session) return false
-        val unitOk = !sendUnit || caps.base and 0x40 == 0 || transport.ack(DailyToolsProtocol.buildTempUnitSet(fahrenheit))
-        if (!stillEnabled(config)) return false
+        if (!stillEnabled(config) || connection.session.value != session) return DeliveryResult.FAILED
         val zone = ZoneId.of(snapshot.place.zoneId)
-        val midnight = Instant.ofEpochSecond(now()).atZone(zone).toLocalDate().atStartOfDay(zone).toEpochSecond()
+        val currentTime = now()
+        val hours = bandForecastHours(data, zone, currentTime)
+        val supportsForecast = caps.extra and 4 != 0 || caps.astronomy != null
+        val hasForecast = supportsForecast && (hours.isNotEmpty() || data.days.isNotEmpty())
+        val astronomy = caps.astronomy ?: 0
+        val flags = 1 or if (astronomy and 3 != 0 || data.tides != null) 2 else 0
+        val flagsReply = if (hasForecast) transport.request(DailyToolsProtocol.weatherForecastFlags(flags), timeoutMs = 3500) else null
+        if (!stillEnabled(config)) return DeliveryResult.FAILED
+        val midnight = Instant.ofEpochSecond(currentTime).atZone(zone).toLocalDate().atStartOfDay(zone).toEpochSecond()
         val today = data.days.firstOrNull { it.time == midnight }
         val current = transport.ack(DailyToolsProtocol.buildTodayWeatherPush(
             data.phenomenon, data.windDirection, data.windLevel, data.pm25.takeIf { caps.base and 4 != 0 },
@@ -331,19 +385,31 @@ internal class WeatherCoordinator(
             data.aqi.takeIf { caps.base and 0x80 != 0 }, data.publishedAt.takeIf { caps.extra and 1 != 0 },
             "和风天气".takeIf { caps.extra and 2 != 0 }
         ))
-        val future = if (current && caps.astronomy != null && (data.hours.isNotEmpty() || data.days.isNotEmpty()) &&
-            stillEnabled(config)) {
-            val flags = 1 or if (caps.astronomy and 3 != 0 || data.tides != null) 2 else 0
-            transport.ack(DailyToolsProtocol.weatherForecastFlags(flags))
-            transport.ack(DailyToolsProtocol.futureWeather(data.hours, data.days, caps.astronomy))
-        } else current
+        val forecastStatus = if (current && hasForecast && stillEnabled(config)) {
+            val payload = DailyToolsProtocol.futureWeather(hours, data.days, astronomy)
+            val forecastReply = transport.request(payload, timeoutMs = 3500)
+            val status = forecastReply?.takeUnless { it.isEncrypted }?.errorCode
+            Log.i(TAG, "WEATHER_FORECAST hours=${hours.size} days=${data.days.size} bytes=${payload.size} " +
+                "flagsStatus=${flagsReply?.errorCode} status=$status")
+            status
+        } else null
+        val future = forecastStatus == SettingProtocol.STATUS_SUCCESS
         if (current && future && data.tides != null && caps.astronomy != null && stillEnabled(config)) {
             val tides = transport.ack(DailyToolsProtocol.weatherTides(data.tides))
             Log.i(TAG, "WEATHER_TIDE sent=$tides")
         }
-        if (unitOk && current && future) delivery = Delivery(session, snapshot.fetchedAt, fahrenheit, now())
-        Log.i(TAG, "WEATHER_SEND current=$current forecast=$future forecastSupported=${caps.astronomy != null}")
-        return unitOk && current && future
+        if (!stillEnabled(config)) return DeliveryResult.FAILED
+        val unitOk = !sendUnit || caps.base and 0x40 == 0 || transport.ack(DailyToolsProtocol.buildTempUnitSet(fahrenheit))
+        val result = when {
+            !current || !unitOk -> DeliveryResult.FAILED
+            future -> DeliveryResult.FULL
+            forecastStatus == FORECAST_REFUSAL -> DeliveryResult.FORECAST_REFUSED
+            !hasForecast -> DeliveryResult.CURRENT_ONLY
+            else -> DeliveryResult.FAILED
+        }
+        if (result != DeliveryResult.FAILED) delivery = Delivery(session, snapshot.fetchedAt, fahrenheit, now(), result)
+        Log.i(TAG, "WEATHER_SEND current=$current forecast=$future forecastSupported=$supportsForecast")
+        return result
     }
 
     private suspend fun sendPressure(session: BandSession, data: WeatherObservation): Boolean {

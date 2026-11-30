@@ -174,12 +174,11 @@ object DailyToolsProtocol {
                         putByte(0x13, day.phenomenon)
                         putI8(0x14, day.highC)
                         putI8(0x15, day.lowC)
-                        putWeatherTime(0x16, day.sunrise.takeIf { astronomy and 1 != 0 })
-                        putWeatherTime(0x17, day.sunset.takeIf { astronomy and 1 != 0 })
-                        putWeatherTime(0x1A, day.moonrise.takeIf { astronomy and 2 != 0 })
-                        putWeatherTime(0x1B, day.moonset.takeIf { astronomy and 2 != 0 })
-                        val phase = day.phase
-                        if (astronomy and 2 != 0 && phase != null) putByte(0x1E, phase) else putEmpty(0x1E)
+                        putU32BE(0x16, day.sunrise.takeIf { astronomy and 1 != 0 } ?: 0)
+                        putU32BE(0x17, day.sunset.takeIf { astronomy and 1 != 0 } ?: 0)
+                        putU32BE(0x1A, day.moonrise.takeIf { astronomy and 2 != 0 } ?: 0)
+                        putU32BE(0x1B, day.moonset.takeIf { astronomy and 2 != 0 } ?: 0)
+                        putByte(0x1E, day.phase.takeIf { astronomy and 2 != 0 } ?: 0)
                     }
                 }
             }

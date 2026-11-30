@@ -18,9 +18,11 @@ import java.net.URI
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
@@ -52,14 +54,26 @@ internal fun qWeatherHost(input: String): String? {
 
 internal class QWeatherClient(private val host: String, private val auth: QWeatherAuth, private val secret: String) {
     suspend fun findPlace(query: String): WeatherPlace? =
-        request("/geo/v2/city/lookup?number=1&lang=zh&location=${URLEncoder.encode(query, Charsets.UTF_8.name())}")
-            .records("location").firstNotNullOfOrNull { location ->
+        lookupCity(query).firstNotNullOfOrNull { location ->
                 val name = location.string("name")?.takeIf(String::isNotBlank) ?: return@firstNotNullOfOrNull null
                 val lat = location.number("lat")?.takeIf { it in -90.0..90.0 } ?: return@firstNotNullOfOrNull null
                 val lon = location.number("lon")?.takeIf { it in -180.0..180.0 } ?: return@firstNotNullOfOrNull null
                 val tz = location.string("tz") ?: return@firstNotNullOfOrNull null
                 if (runCatching { ZoneId.of(tz) }.isFailure) null else WeatherPlace(name, lat, lon, tz)
             }
+
+    private suspend fun lookupCity(query: String): List<JsonObject> =
+        request("/geo/v2/city/lookup?number=1&lang=zh&location=${URLEncoder.encode(query, Charsets.UTF_8.name())}")
+            .records("location")
+
+    suspend fun fetchPreviousDay(place: WeatherPlace, date: LocalDate): JsonObject? {
+        val query = String.format(Locale.ROOT, "%.2f,%.2f", place.longitude, place.latitude)
+        val id = lookupCity(query).firstOrNull()?.string("id")?.takeIf { it.matches(Regex("[A-Za-z0-9]+")) }
+            ?: return null
+        val history = optional("/v7/historical/weather?location=$id&date=${date.format(DateTimeFormatter.BASIC_ISO_DATE)}&lang=en")
+            ?: return null
+        return parseQWeatherHistory(history, date, ZoneId.of(place.zoneId))
+    }
 
     suspend fun fetch(place: WeatherPlace, tideStation: String): JsonObject = supervisorScope {
         val coords = place.coordinates
@@ -145,19 +159,8 @@ internal fun parseQWeather(data: JsonObject, place: WeatherPlace, now: Long): We
         air?.obj("metadata")?.strings("attributions").orEmpty()).distinct()
     val zone = ZoneId.of(place.zoneId)
     val today = Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
-    val days = data.obj("daily")?.records("days").orEmpty().mapNotNull { row ->
-        val date = row.obj("daytime")?.epoch("forecastStartTime") ?: row.epoch("forecastStartTime") ?: return@mapNotNull null
-        val time = Instant.ofEpochSecond(date).atZone(zone).toLocalDate()
-        if (time < today) return@mapNotNull null
-        val high = row.temp("temperatureMax") ?: return@mapNotNull null
-        val low = row.temp("temperatureMin") ?: return@mapNotNull null
-        val astro = row.obj("astro")
-        WeatherDay(
-            time.atStartOfDay(zone).toEpochSecond(), row.obj("daytime")?.phenomenon() ?: 99, high, low,
-            astro?.epoch("sunrise"), astro?.epoch("sunset"), astro?.epoch("moonrise"), astro?.epoch("moonset"),
-            astro?.string("moonPhase")?.let(moonPhases::get)
-        )
-    }.distinctBy { it.time }.sortedBy { it.time }.take(7)
+    val days = qWeatherDays(data, zone)
+        .filter { Instant.ofEpochSecond(it.time).atZone(zone).toLocalDate() in today.minusDays(1)..today.plusDays(6) }
     val hours = data.obj("hourly")?.records("hours").orEmpty().mapNotNull { row ->
         val time = row.epoch("forecastTime")?.takeIf { it >= now - 3600 } ?: return@mapNotNull null
         val temp = row.temp("temperature") ?: return@mapNotNull null
@@ -178,6 +181,75 @@ internal fun parseQWeather(data: JsonObject, place: WeatherPlace, now: Long): We
         pm25, aqi, hours, days, station, airAttributions
     )
 }
+
+private fun qWeatherDays(data: JsonObject, zone: ZoneId): List<WeatherDay> =
+    qWeatherDayRows(data).mapNotNull { row ->
+        val date = row.dayDate(zone) ?: return@mapNotNull null
+        val high = row.temp("temperatureMax") ?: return@mapNotNull null
+        val low = row.temp("temperatureMin") ?: return@mapNotNull null
+        val astro = row.obj("astro")
+        WeatherDay(
+            date.atStartOfDay(zone).toEpochSecond(), row.obj("daytime")?.phenomenon() ?: 99, high, low,
+            astro?.epoch("sunrise"), astro?.epoch("sunset"), astro?.epoch("moonrise"), astro?.epoch("moonset"),
+            astro?.string("moonPhase")?.let(moonPhases::get)
+        )
+    }.distinctBy { it.time }.sortedBy { it.time }
+
+internal fun bandForecastHours(weather: WeatherObservation, zone: ZoneId, now: Long): List<WeatherHour> {
+    val start = Instant.ofEpochSecond(now).atZone(zone).truncatedTo(ChronoUnit.HOURS).toEpochSecond()
+    val hours = weather.hours.filter { it.time in start until (start + 24 * 3600) }
+    val current = weather.publishedAt in start..now
+    return if (hours.none { it.time == start } && current) {
+        listOf(WeatherHour(start, weather.phenomenon, weather.celsius)) + hours
+    } else hours
+}
+
+internal fun retainYesterdayForecast(fresh: JsonObject, previous: JsonObject?, zone: ZoneId, now: Long): JsonObject {
+    val yesterday = Instant.ofEpochSecond(now).atZone(zone).toLocalDate().minusDays(1)
+    if (hasWeatherDay(fresh, yesterday, zone)) return fresh
+    val row = previous?.let(::qWeatherDayRows)?.firstOrNull { it.matchesDay(yesterday, zone) } ?: return fresh
+    return JsonObject(fresh + ("previousDay" to row))
+}
+
+internal fun hasWeatherDay(data: JsonObject, date: LocalDate, zone: ZoneId): Boolean =
+    qWeatherDayRows(data).any { it.matchesDay(date, zone) }
+
+private fun JsonObject.matchesDay(date: LocalDate, zone: ZoneId): Boolean =
+    dayDate(zone) == date && temp("temperatureMax") != null && temp("temperatureMin") != null
+
+internal fun parseQWeatherHistory(data: JsonObject, date: LocalDate, zone: ZoneId): JsonObject? {
+    val day = data.obj("weatherDaily")?.takeIf { it.string("date") == date.toString() } ?: return null
+    val high = day.number("tempMax")?.takeIf { it in -128.0..127.0 } ?: return null
+    val low = day.number("tempMin")?.takeIf { it in -128.0..high } ?: return null
+    val icon = data.records("weatherHourly").mapNotNull { hour ->
+        val time = hour.string("time")?.let { runCatching { LocalTime.parse(it.substringAfter(' ')) }.getOrNull() }
+            ?: return@mapNotNull null
+        if (time.hour !in 7..18) return@mapNotNull null
+        hour.string("icon")?.toIntOrNull()
+    }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+    val astro = mutableMapOf<String, JsonPrimitive>()
+    for (key in listOf("sunrise", "sunset", "moonrise", "moonset")) {
+        val time = day.string(key)?.let { runCatching { LocalTime.parse(it) }.getOrNull() } ?: continue
+        astro[key] = JsonPrimitive(date.atTime(time).atZone(zone).toOffsetDateTime().toString())
+    }
+    day.string("moonPhase")?.lowercase(Locale.ROOT)?.replace(" ", "-")?.let { phase ->
+        if (phase in moonPhases) astro["moonPhase"] = JsonPrimitive(phase)
+    }
+    return JsonObject(mapOf(
+        "forecastStartTime" to JsonPrimitive(date.atStartOfDay(zone).toOffsetDateTime().toString()),
+        "temperatureMax" to JsonObject(mapOf("value" to JsonPrimitive(high))),
+        "temperatureMin" to JsonObject(mapOf("value" to JsonPrimitive(low))),
+        "daytime" to JsonObject(mapOf("condition" to JsonObject(mapOf("code" to JsonPrimitive(icon ?: 999))))),
+        "astro" to JsonObject(astro)
+    ))
+}
+
+private fun qWeatherDayRows(data: JsonObject): List<JsonObject> =
+    data.obj("daily")?.records("days").orEmpty() + listOfNotNull(data.obj("previousDay"))
+
+private fun JsonObject.dayDate(zone: ZoneId): LocalDate? =
+    (obj("daytime")?.epoch("forecastStartTime") ?: epoch("forecastStartTime"))
+        ?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() }
 
 private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
