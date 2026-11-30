@@ -2,6 +2,7 @@ package com.thrall.band
 
 import com.thrall.band.data.HealthDay
 import com.thrall.band.data.HealthDayWindow
+import com.thrall.band.data.IntensityStateEntity
 import com.thrall.band.data.MinuteSampleEntity
 import com.thrall.band.data.WorkoutSummaryEntity
 import com.thrall.band.data.pickerDate
@@ -31,13 +32,20 @@ class HealthDayTest {
     }
 
     @Test
-    fun workoutDurationIsBasedOnRecordedWorkoutsAndNotDailyActivityMinutes() {
+    fun exerciseIncludesDetectedActivityAndClipsOverlapsAndMidnight() {
         val date = LocalDate.of(2026, 11, 28)
-        val start = HealthDayWindow(date).startSec
-        fun workout(id: Int, duration: Int) = WorkoutSummaryEntity(id, 0, start, duration, 0, 0, 0, 0)
-        val day = HealthDay(date, workouts = listOf(workout(1, 1800), workout(2, 1850), workout(3, 0)))
-        assertEquals(3650L, day.workoutDurationSec)
-        assertNull(HealthDay(date, workouts = listOf(workout(1, 0))).workoutDurationSec)
+        val window = HealthDayWindow(date)
+        val start = window.startSec
+        val workout = WorkoutSummaryEntity(1, 0, start, 1800, 0, 0, 0, 0)
+        val logged = HealthDay(date, workouts = listOf(workout))
+        assertEquals(1800L, logged.exerciseSeconds(window))
+        val detected = listOf(
+            IntensityStateEntity(start - 30, start + 400, 1),
+            IntensityStateEntity(start + 390, start + 720, 2),
+            IntensityStateEntity(start + 720, start + 900, 6)
+        )
+        assertEquals(720L, logged.copy(intensity = detected).exerciseSeconds(window))
+        assertEquals(0L, HealthDay(date).exerciseSeconds(window))
     }
 
     @Test

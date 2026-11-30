@@ -12,6 +12,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
@@ -24,8 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.thrall.band.data.pickerDate
 import com.thrall.band.data.toPickerMillis
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 private val healthDateFormat = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA)
@@ -95,4 +98,68 @@ internal fun HealthDatePicker(
     ) {
         DatePicker(state = picker)
     }
+}
+
+internal enum class HealthPeriod(val title: String) {
+    DAY("日"), WEEK("周"), MONTH("月"), YEAR("年");
+
+    fun window(date: LocalDate): HealthPeriodWindow = when (this) {
+        DAY -> HealthPeriodWindow(date, date.plusDays(1))
+        WEEK -> {
+            val start = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            HealthPeriodWindow(start, start.plusWeeks(1))
+        }
+        MONTH -> {
+            val start = date.withDayOfMonth(1)
+            HealthPeriodWindow(start, start.plusMonths(1))
+        }
+        YEAR -> {
+            val start = date.withDayOfYear(1)
+            HealthPeriodWindow(start, start.plusYears(1))
+        }
+    }
+}
+
+internal data class HealthPeriodWindow(val start: LocalDate, val endExclusive: LocalDate)
+
+private val periodShortDate = DateTimeFormatter.ofPattern("M月d日")
+
+@Composable
+internal fun HealthPeriodControls(
+    period: HealthPeriod,
+    date: LocalDate,
+    today: LocalDate,
+    includesYear: Boolean,
+    onPeriodChange: (HealthPeriod) -> Unit,
+    onSelectDate: (LocalDate) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        for (option in HealthPeriod.entries.filter { includesYear || it != HealthPeriod.YEAR }) {
+            FilterChip(
+                selected = period == option,
+                onClick = { onPeriodChange(option) },
+                label = { Text(option.title) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+    if (period == HealthPeriod.DAY) {
+        HealthDayControls(date, today) { onSelectDate(date.plusDays(it)) }
+        return
+    }
+    val window = period.window(date)
+    val label = when (period) {
+        HealthPeriod.WEEK -> "${window.start.format(periodShortDate)} – ${window.endExclusive.minusDays(1).format(periodShortDate)}"
+        HealthPeriod.MONTH -> "${date.year}年${date.monthValue}月"
+        HealthPeriod.YEAR -> "${date.year}年"
+        HealthPeriod.DAY -> formatHealthDate(date)
+    }
+    HealthDateControls(
+        label, window.endExclusive <= today, "上一个周期", "下一个周期",
+        onPrevious = { onSelectDate(period.window(window.start.minusDays(1)).start) },
+        onNext = { onSelectDate(window.endExclusive) }
+    )
 }

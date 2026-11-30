@@ -87,7 +87,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var returnTab by rememberSaveable { mutableIntStateOf(0) }
     var savedDetail by rememberSaveable { mutableStateOf<HealthMetric?>(null) }
     val detail = savedDetail?.takeUnless { it == HealthMetric.ACTIVITY }
-    var sleepPeriod by rememberSaveable { mutableStateOf(SleepPeriod.DAY) }
+    var detailPeriod by rememberSaveable { mutableStateOf(HealthPeriod.DAY) }
     var savedDevicePage by rememberSaveable { mutableStateOf<DevicePage?>(null) }
     val devicePage = savedDevicePage?.takeUnless { it == DevicePage.MORE }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
@@ -98,7 +98,10 @@ fun MainScreen(viewModel: MainViewModel) {
     fun navigateUp() {
         when {
             inDrawerDestination -> selectedTab = returnTab
-            detail != null -> savedDetail = null
+            detail != null -> {
+                viewModel.selectHistoryDate(today)
+                savedDetail = null
+            }
             devicePage != null -> savedDevicePage = devicePage.parent()
         }
     }
@@ -237,16 +240,17 @@ fun MainScreen(viewModel: MainViewModel) {
                     when (selectedTab) {
                         0 -> Column(Modifier.fillMaxSize()) {
                             val metric = detail
-                            if (metric == HealthMetric.SLEEP) {
-                                SleepPeriodControls(sleepPeriod, selectedDate, today, { sleepPeriod = it },
+                            if (metric != null) {
+                                HealthPeriodControls(detailPeriod, selectedDate, today, metric != HealthMetric.BODY_ENERGY,
+                                    { detailPeriod = it },
                                     viewModel::selectHistoryDate)
                             } else {
                                 HealthDayControls(selectedDate, today, viewModel::shiftHistoryDay)
                             }
                             if (metric == null) {
                                 PullToRefreshBox(isRefreshing = isSyncing, onRefresh = viewModel::syncNow) {
-                                    HomeTab(currentDay, metadata, homeScroll) {
-                                        if (it == HealthMetric.SLEEP) sleepPeriod = SleepPeriod.DAY
+                                    HomeTab(currentDay, metadata, calendar.zone, homeScroll) {
+                                        detailPeriod = HealthPeriod.DAY
                                         savedDetail = it
                                     }
                                 }
@@ -254,22 +258,22 @@ fun MainScreen(viewModel: MainViewModel) {
                                 LaunchedEffect(metric, selectedDate, connectionState) {
                                     if (metric == HealthMetric.SLEEP) viewModel.refreshSleepForToday(selectedDate)
                                 }
-                                val sleepSessions = if (metric == HealthMetric.SLEEP && sleepPeriod != SleepPeriod.DAY) {
-                                    val periodWindow = sleepPeriod.window(selectedDate)
-                                    key(periodWindow, calendar.zone) {
-                                        val periods = remember(periodWindow, calendar.zone) {
-                                            viewModel.observeSleepPeriod(periodWindow, calendar.zone)
+                                val periodValues = if (detailPeriod != HealthPeriod.DAY) {
+                                    val periodWindow = detailPeriod.window(selectedDate)
+                                    key(metric, periodWindow, calendar.zone) {
+                                        val periods = remember(metric, periodWindow, calendar.zone) {
+                                            viewModel.observeHealthPeriod(metric, periodWindow, calendar.zone)
                                         }
-                                        val sessions by periods.collectAsState(initial = emptyMap())
-                                        sessions
+                                        val values by periods.collectAsState(initial = emptyMap())
+                                        values
                                     }
                                 } else emptyMap()
                                 HealthDetailScreen(
                                     metric, currentDay, metadata, selectedWorkoutId, selectedWorkoutPoints, selectedWorkoutPaces,
-                                    selectedWorkoutRecovery, calendar.zone, sleepPeriod, sleepSessions,
-                                    onOpenSleepDay = {
+                                    selectedWorkoutRecovery, calendar.zone, detailPeriod, periodValues,
+                                    onOpenDay = {
                                         viewModel.selectHistoryDate(it)
-                                        sleepPeriod = SleepPeriod.DAY
+                                        detailPeriod = HealthPeriod.DAY
                                     },
                                     viewModel::selectWorkout, viewModel::refreshSelectedWorkoutDetail
                                 )

@@ -12,6 +12,8 @@ import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.AlarmProtocol
 import com.thrall.band.ble.protocol.BandAlarm
+import com.thrall.band.ble.protocol.BODY_ENERGY_METRIC
+import com.thrall.band.ble.protocol.BodyEnergyProtocol
 import com.thrall.band.ble.protocol.HealthProtocol
 import com.thrall.band.ble.protocol.MagicDeployResult
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
@@ -100,12 +102,12 @@ class BandRepository internal constructor(
             dao.observeMinuteSamples(start, end),
             dao.observeHrvSamplesInWindow(start, end),
             dao.observeIntensityStates(start, end),
-            dao.observeWorkouts(start, end)
+            dao.observeWorkoutsOverlapping(start, end)
         ) { summary, minutes, hrv, intensity, workouts ->
             HealthDay(
                 date, summary, minutes, hrv,
                 intensity.map { it.copy(startEpochSec = maxOf(start, it.startEpochSec), endEpochSec = minOf(end + 1, it.endEpochSec)) },
-                workouts
+                workouts.filter { it.startEpochSec in start..end }, exerciseWorkouts = workouts
             )
         }
         val sleep = dao.observeSleepSessionInRange(start, end).flatMapLatest { session ->
@@ -128,6 +130,21 @@ class BandRepository internal constructor(
         dao.observeSleepSessionsInRange(start.atStartOfDay(zone).toEpochSecond(),
             endExclusive.atStartOfDay(zone).toEpochSecond() - 1)
             .map { it.mainSleepsByWakeDay(zone) }
+    }
+
+    internal fun observeMinutePeriod(start: LocalDate, end: LocalDate, zone: ZoneId, metric: DailyMetricQuery) =
+        observeHealth { it.observeDailyMinuteTotals(dailyMetricQuery(start, end, zone, metric)) }
+
+    internal fun observeSummaryPeriod(start: Long, end: Long) = observeHealth { it.observeSummaries(start, end) }
+
+    internal fun observeHrvPeriod(start: Long, end: Long) = observeHealth { it.observeHrvSamplesInWindow(start, end) }
+
+    internal fun observeWorkoutPeriod(start: Long, end: Long) = observeHealth { it.observeWorkouts(start, end) }
+
+    internal fun observeExercisePeriod(start: Long, end: Long) = observeHealth { dao ->
+        combine(dao.observeIntensityStates(start, end), dao.observeWorkoutsOverlapping(start, end)) { intensity, workouts ->
+            intensity to workouts
+        }
     }
 
     suspend fun syncGoalsToBand(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int): Boolean {
@@ -554,6 +571,7 @@ class BandRepository internal constructor(
                 SyncDataset.SLEEP -> syncSleep(database, transport, window)
                 SyncDataset.HRV -> syncHrv(dao, transport, window)
                 SyncDataset.STRESS -> syncStressHistory(dao, transport, window)
+                SyncDataset.BODY_ENERGY -> syncBodyEnergy(dao, transport, window)
                 SyncDataset.WORKOUT -> syncWorkouts(dao, transport, window)
                 SyncDataset.RECOVERY -> syncRecovery(dao, transport, window)
                 SyncDataset.DAILY -> error("Daily totals have no history cursor")
@@ -637,6 +655,18 @@ class BandRepository internal constructor(
             matching.size
         }
 
+    private suspend fun syncBodyEnergy(dao: BandDao, transport: BandTransport, window: LongRange): SyncOutcome =
+        syncIndexed(transport, BodyEnergyProtocol.countRequest(window), BodyEnergyProtocol::count,
+            BodyEnergyProtocol::frameRequest, retryPageTimeout = true) { index, packet ->
+            val readings = BodyEnergyProtocol.readings(packet.body, index) ?: return@syncIndexed null
+            val rows = readings.filter { it.time in window }.map {
+                MinuteSampleEntity(it.time, BODY_ENERGY_METRIC, it.score, index)
+            }
+            dao.upsertMinuteSamples(rows)
+            Log.i(TAG, "BODY_ENERGY_PAGE index=$index samples=${rows.size}")
+            rows.size
+        }
+
     private suspend fun syncSleep(database: AppDatabase, transport: BandTransport, window: LongRange): SyncOutcome =
         syncIndexed(
             transport, HealthProtocol.buildSciSleepCountRequest(window.first, window.last),
@@ -671,6 +701,7 @@ class BandRepository internal constructor(
         countRequest: ByteArray,
         parseCount: (ByteArray) -> Int,
         pageRequest: (Int) -> ByteArray,
+        retryPageTimeout: Boolean = false,
         persistPage: suspend (Int, MbbPacket) -> Int?
     ): SyncOutcome {
         val reply = transport.request(countRequest)
@@ -679,8 +710,10 @@ class BandRepository internal constructor(
             ?.takeIf { it in 0..0xffff } ?: return SyncOutcome.FAILED
         var records = 0
         for (index in 0 until count) {
-            val page = transport.request(pageRequest(index))?.takeIf { it.isReadableReply() }
-                ?: return SyncOutcome.FAILED
+            val payload = pageRequest(index)
+            var response = transport.request(payload)
+            if (response == null && retryPageTimeout && transport.ensureConnected()) response = transport.request(payload)
+            val page = response?.takeIf { it.isReadableReply() } ?: return SyncOutcome.FAILED
             records += persistPage(index, page) ?: return SyncOutcome.FAILED
         }
         return if (records > 0) SyncOutcome.READ else SyncOutcome.EMPTY

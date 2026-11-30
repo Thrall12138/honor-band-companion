@@ -8,7 +8,7 @@ import com.thrall.band.data.SleepSessionEntity
 import com.thrall.band.data.averageHrv
 import com.thrall.band.data.mainSleepsByWakeDay
 import com.thrall.band.data.sleepTimeline
-import com.thrall.band.ui.SleepPeriod
+import com.thrall.band.ui.HealthPeriod
 import com.thrall.band.ui.activityTimeBuckets
 import com.thrall.band.ui.chartTime
 import com.thrall.band.ui.formatActivityCalories
@@ -72,6 +72,6 @@ class HealthDetailTimelineTest {
         assertNull(timeline.averageHrv(listOf(hrv(midnight + 900, 30f, 30f))))
         val shorter = session.copy(sessionDaySec = midnight + 3600, sleepEndSec = midnight + 3600, lightMinutes = 10)
         assertEquals(session, listOf(shorter, session).mainSleepsByWakeDay(zone)[wakeDate])
-        assertEquals(wakeDate, SleepPeriod.WEEK.window(wakeDate.plusDays(4)).start)
+        assertEquals(wakeDate, HealthPeriod.WEEK.window(wakeDate.plusDays(4)).start)
     }
 }

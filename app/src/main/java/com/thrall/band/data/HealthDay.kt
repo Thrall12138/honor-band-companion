@@ -23,7 +23,8 @@ internal data class HealthDay(
     val workouts: List<WorkoutSummaryEntity> = emptyList(),
     val sleep: SleepSessionEntity? = null,
     val sleepSegments: List<SleepSegmentEntity> = emptyList(),
-    val sleepHrv: SleepHrvAverage? = null
+    val sleepHrv: SleepHrvAverage? = null,
+    val exerciseWorkouts: List<WorkoutSummaryEntity> = workouts
 ) {
     val steps: Int?
         get() = summary?.totalSteps ?: minutes.filter { it.metricCode == "STEPS" && it.valueInt >= 0 }
@@ -31,16 +32,18 @@ internal data class HealthDay(
     val calories: Int? get() = summary?.totalCalories
     val activeMinutes: Int? get() = summary?.activeMinutes
     val distanceMeters: Int? get() = summary?.totalDistanceMeters
-    val workoutDurationSec: Long?
-        get() = workouts.sumOf { it.durationSec.coerceAtLeast(0).toLong() }.takeIf { it > 0 }
+    fun exerciseSeconds(window: HealthDayWindow): Long = exerciseIntervals(window).sumOf { it.last - it.first + 1 }
+
+    fun exerciseIntervals(window: HealthDayWindow): List<LongRange> =
+        exerciseIntervals(intensity, exerciseWorkouts, window.startSec, window.endSec + 1)
 
     fun hourlySteps(window: HealthDayWindow): List<Int?> {
-        val hours = MutableList<Int?>(24) { null }
+        val hours = MutableList<Int?>(((window.endSec - window.startSec) / 3600).toInt() + 1) { null }
         for (sample in minutes) {
             if (sample.metricCode != "STEPS" || sample.valueInt < 0 ||
                 sample.epochMinuteSec !in window.startSec..window.endSec
             ) continue
-            val hour = Instant.ofEpochSecond(sample.epochMinuteSec).atZone(window.zone).hour
+            val hour = ((sample.epochMinuteSec - window.startSec) / 3600).toInt()
             hours[hour] = (hours[hour] ?: 0) + sample.valueInt
         }
         return hours
@@ -49,3 +52,25 @@ internal data class HealthDay(
 
 internal fun List<Int?>.recordedActivityHours(): Int? =
     count { it != null && it > 0 }.takeIf { any { bucket -> bucket != null } }
+
+internal fun exerciseIntervals(
+    intensity: List<IntensityStateEntity>, workouts: List<WorkoutSummaryEntity>, start: Long, endExclusive: Long
+): List<LongRange> {
+    fun clip(from: Long, until: Long): LongRange? =
+        (maxOf(start, from) until minOf(endExclusive, until)).takeUnless { it.isEmpty() }
+
+    val states = intensity.mapNotNull { state ->
+        if (state.motionType in 1..4 || state.motionType == 9) clip(state.startEpochSec, state.endEpochSec) else null
+    }
+    val intervals = states.ifEmpty {
+        workouts.mapNotNull { clip(it.startEpochSec, it.startEpochSec + it.durationSec) }
+    }
+    val merged = mutableListOf<LongRange>()
+    for (interval in intervals.sortedBy { it.first }) {
+        val previous = merged.lastOrNull()
+        if (previous != null && interval.first <= previous.last + 1) {
+            merged[merged.lastIndex] = previous.first..maxOf(previous.last, interval.last)
+        } else merged.add(interval)
+    }
+    return merged
+}

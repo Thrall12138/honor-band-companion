@@ -10,12 +10,12 @@ internal enum class SyncDataset(
     DAILY("每日活动"), WORKOUT("锻炼记录", 30, 86_400), RECOVERY("恢复心率", 30, 86_400),
     MOTION("活动与健康明细", 30), INTENSITY("活动强度", 30),
     SLEEP("科学睡眠", 7, 86_400), HRV("心率变异性", 30),
-    STRESS("压力", 30, firstSyncDays = 1)
+    STRESS("压力", 30, firstSyncDays = 1), BODY_ENERGY("身体能量", 30)
 }
 
 internal val healthDatasets = setOf(
     SyncDataset.DAILY, SyncDataset.MOTION, SyncDataset.INTENSITY,
-    SyncDataset.SLEEP, SyncDataset.HRV, SyncDataset.STRESS
+    SyncDataset.SLEEP, SyncDataset.HRV, SyncDataset.STRESS, SyncDataset.BODY_ENERGY
 )
 
 internal fun datasetsForReport(bits: Long): Set<SyncDataset> = buildSet {
@@ -29,6 +29,7 @@ internal fun datasetsForReport(bits: Long): Set<SyncDataset> = buildSet {
     if (bits and 0x2000L != 0L) add(SyncDataset.STRESS)
     if (bits and 0x10000L != 0L) add(SyncDataset.HRV)
     if (bits and 0x20000L != 0L) add(SyncDataset.MOTION)
+    if (bits and 0x0200L != 0L) add(SyncDataset.BODY_ENERGY)
 }
 
 internal enum class SyncOutcome { READ, EMPTY, UNSUPPORTED, FAILED }
@@ -56,6 +57,7 @@ internal fun incrementalWindows(
     val first = today.minusDays(days).atStartOfDay(zone).toEpochSecond()
     val start = usableCursor?.let { maxOf(first, it - dataset.overlapSeconds) } ?: first
     val windowSize = when (dataset) {
+        SyncDataset.BODY_ENERGY -> 32 * 86_400L
         SyncDataset.WORKOUT, SyncDataset.RECOVERY -> 30 * 86_400L
         SyncDataset.SLEEP, SyncDataset.STRESS -> 2 * 86_400L
         else -> 7 * 86_400L

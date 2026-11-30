@@ -77,6 +77,7 @@ class BandSyncPlanTest {
         ), datasetsForReport(bits))
         assertFalse(SyncDataset.SLEEP in datasetsForReport(0x03))
         assertEquals(setOf(SyncDataset.WORKOUT, SyncDataset.RECOVERY), datasetsForReport(0x28))
+        assertEquals(setOf(SyncDataset.BODY_ENERGY), datasetsForReport(0x0200))
         assertNull(HealthProtocol.parseDataAvailability(byteArrayOf(1, 2, 0)))
         assertArrayEquals(
             byteArrayOf(7, 0x0e, 0x81.toByte(), 14, 2, 5, 1, 3, 0, 0x64, 4, 2, 5, 4, 3, 0x0e, 0x10, 4),

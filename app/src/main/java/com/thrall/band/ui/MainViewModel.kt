@@ -79,8 +79,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { (date, zone) -> repository.observeHealthDay(date, zone) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HealthDay(_selectedHistoryDate.value))
 
-    internal fun observeSleepPeriod(window: SleepPeriodWindow, zone: ZoneId) =
-        repository.observeSleepPeriod(window.start, window.endExclusive, zone)
+    internal fun observeHealthPeriod(metric: HealthMetric, window: HealthPeriodWindow, zone: ZoneId) =
+        repository.observePeriodValues(metric, window, zone)
 
     private val _selectedWorkoutId = MutableStateFlow<Int?>(null)
     val selectedWorkoutId: StateFlow<Int?> = _selectedWorkoutId.asStateFlow()

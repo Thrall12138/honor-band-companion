@@ -1,6 +1,5 @@
 package com.thrall.band.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -32,23 +30,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
+import com.thrall.band.ble.protocol.BODY_ENERGY_METRIC
 import com.thrall.band.ble.protocol.SportTypeMapper
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.HealthDay
 import com.thrall.band.data.HealthDayWindow
 import com.thrall.band.data.HrvSampleEntity
-import com.thrall.band.data.SleepSessionEntity
 import com.thrall.band.data.WorkoutDetailPointEntity
 import com.thrall.band.data.WorkoutPaceEntity
 import com.thrall.band.data.WorkoutRecoveryEntity
@@ -59,9 +51,7 @@ import com.thrall.band.ui.theme.HealthHeartCoral
 import com.thrall.band.ui.theme.HealthOrange
 import com.thrall.band.ui.theme.HealthTeal
 import java.text.SimpleDateFormat
-import java.time.Instant
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
@@ -76,25 +66,29 @@ internal fun HealthDetailScreen(
     workoutPaces: List<WorkoutPaceEntity>,
     workoutRecovery: WorkoutRecoveryEntity?,
     zone: ZoneId,
-    sleepPeriod: SleepPeriod,
-    sleepSessions: Map<LocalDate, SleepSessionEntity>,
-    onOpenSleepDay: (LocalDate) -> Unit,
+    period: HealthPeriod,
+    periodValues: PeriodValues,
+    onOpenDay: (LocalDate) -> Unit,
     onSelectWorkout: (Int) -> Unit,
     onRefreshWorkout: (Int) -> Unit
 ) {
     val window = remember(day.date, zone) { HealthDayWindow(day.date, zone) }
     val scrollState = rememberScrollState()
-    LaunchedEffect(day.date, sleepPeriod) { scrollState.scrollTo(0) }
+    LaunchedEffect(day.date, period) { scrollState.scrollTo(0) }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (period != HealthPeriod.DAY) {
+            HealthPeriodChart(metric, period, period.window(day.date), periodValues, onOpenDay)
+            return@Column
+        }
         when (metric) {
             HealthMetric.ACTIVITY -> Unit
             HealthMetric.HEART_RATE -> HeartRateTimeline(day.minutes, window, HealthHeartCoral)
-            HealthMetric.BLOOD_OXYGEN -> MinuteLineCard(day, window, "BLOOD_OXYGEN", 70..100,
-                "血氧曲线", "%", HealthBlue)
+            HealthMetric.BLOOD_OXYGEN -> MinuteReadings(day, window, "BLOOD_OXYGEN", 70..100,
+                "血氧曲线", "%", HealthBlue, 100.0)
             HealthMetric.CALORIES -> {
                 ActivityTimeline(day.minutes, window, isCalories = true, color = HealthOrange)
                 GoalSummaryCard("活动消耗", day.calories, metadata.calorieGoal, "千卡")
@@ -103,7 +97,16 @@ internal fun HealthDetailScreen(
                 ActivityTimeline(day.minutes, window, isCalories = false, color = HealthBlue)
                 GoalSummaryCard("当日步数", day.steps, metadata.stepGoal, "步")
             }
-            HealthMetric.WORKOUT_DURATION -> WorkoutDurationCard(day, window)
+            HealthMetric.WORKOUT_DURATION -> {
+                val exercise = remember(day, window) { day.exerciseIntervals(window) }
+                val bars = remember(exercise, window) {
+                    window.bars(1800) { start, end ->
+                        exercise.sumOf { (minOf(end, it.last + 1) - maxOf(start, it.first)).coerceAtLeast(0) } / 60.0
+                    }
+                }
+                DailyIntervalChart("分时锻炼", window, "分钟", bars, HealthOrange)
+                GoalSummaryCard("锻炼时长", (day.exerciseSeconds(window) / 60).toInt(), metadata.activeMinutesGoal, "分钟")
+            }
             HealthMetric.ACTIVE_HOURS -> {
                 val count = remember(day.minutes, window) { day.hourlySteps(window).recordedActivityHours() }
                 DetailCard("活动小时数") {
@@ -111,23 +114,32 @@ internal fun HealthDetailScreen(
                     Text("每个步数大于零的小时计一次，按本地分钟步数估算。", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                HourlyStepsCard(day, window)
+                val hourly = remember(day.minutes, window) {
+                    val steps = activityTimeBuckets(day.minutes, window, "STEPS")
+                    window.bars(3600) { start, end ->
+                        val recorded = steps.filter { it.startSec in start until end }.mapNotNull { it.total }
+                        if (recorded.isEmpty()) null else if (recorded.any { it > 0 }) 1.0 else 0.0
+                    }
+                }
+                DailyIntervalChart("分时活动", window, "小时", hourly, HealthTeal)
             }
-            HealthMetric.STRESS -> MinuteLineCard(day, window, STRESS_METRIC_CODE, 1..100,
-                "压力曲线", " 分", HealthTeal)
-            HealthMetric.HRV -> HrvTrendCard(day.hrv, window)
-            HealthMetric.SLEEP -> if (sleepPeriod == SleepPeriod.DAY) {
-                SleepDayDetails(day, zone)
-            } else {
-                SleepPeriodDetails(sleepPeriod, sleepPeriod.window(day.date), sleepSessions, onOpenSleepDay)
+            HealthMetric.STRESS -> MinuteReadings(day, window, STRESS_METRIC_CODE, 1..100,
+                "压力曲线", "分", HealthTeal, 100.0)
+            HealthMetric.BODY_ENERGY -> MinuteReadings(day, window, BODY_ENERGY_METRIC, 0..100,
+                "身体能量曲线", "分", HealthTeal, 100.0)
+            HealthMetric.HRV -> HrvDetails(day.hrv, window)
+            HealthMetric.SLEEP -> SleepDayDetails(day, window)
+            HealthMetric.WORKOUT -> {
+                val bars = remember(day.workouts, window) {
+                    window.bars(1800) { start, end -> day.workouts.count { it.startEpochSec in start until end }.toDouble() }
+                }
+                DailyIntervalChart("分时锻炼次数", window, "次", bars, HealthOrange)
+                WorkoutHistorySection(day.workouts, selectedWorkoutId, workoutPoints, workoutPaces, workoutRecovery,
+                    window, onSelectWorkout, onRefreshWorkout)
             }
-            HealthMetric.WORKOUT -> WorkoutHistorySection(
-                day.workouts, selectedWorkoutId, workoutPoints, workoutPaces, workoutRecovery, onSelectWorkout, onRefreshWorkout
-            )
         }
     }
 }
-
 
 @Composable
 private fun GoalSummaryCard(title: String, value: Int?, goal: Int, unit: String) {
@@ -147,31 +159,6 @@ private fun GoalSummaryCard(title: String, value: Int?, goal: Int, unit: String)
 }
 
 @Composable
-private fun WorkoutDurationCard(day: HealthDay, window: HealthDayWindow) {
-    DetailCard("锻炼时长合计") {
-        val total = day.workoutDurationSec
-        if (total == null) {
-            Text("当天暂无已记录的锻炼时长", style = MaterialTheme.typography.bodyMedium)
-        } else {
-            Text(formatWorkoutDuration(total), style = MaterialTheme.typography.headlineMedium)
-            val longest = day.workouts.maxOf { it.durationSec }.coerceAtLeast(1)
-            for (workout in day.workouts.filter { it.durationSec > 0 }) {
-                val start = Instant.ofEpochSecond(workout.startEpochSec).atZone(window.zone).format(timeOfDayFormat)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("$start · ${SportTypeMapper.label(workout.sportType)}", style = MaterialTheme.typography.bodyMedium)
-                    Text(formatWorkoutDuration(workout.durationSec.toLong()), style = MaterialTheme.typography.bodySmall)
-                }
-                LinearProgressIndicator(
-                    progress = { workout.durationSec.toFloat() / longest },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = HealthOrange
-                )
-            }
-        }
-    }
-}
-
-@Composable
 internal fun DetailCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -186,185 +173,35 @@ internal fun DetailCard(title: String, content: @Composable ColumnScope.() -> Un
 }
 
 @Composable
-private fun HourlyStepsCard(day: HealthDay, window: HealthDayWindow) {
-    val hourly = remember(day.minutes, window) { day.hourlySteps(window) }
-    DetailCard("每小时步数") {
-        if (hourly.all { it == null }) {
-            Text("当天暂无采样", style = MaterialTheme.typography.bodyMedium)
-        } else {
-            Canvas(Modifier.fillMaxWidth().height(144.dp)) {
-                val max = (hourly.filterNotNull().maxOrNull() ?: 0).coerceAtLeast(1)
-                val cell = size.width / hourly.size
-                val barWidth = cell * 0.64f
-                hourly.forEachIndexed { hour, recorded ->
-                    val value = recorded ?: 0
-                    val height = (value.toFloat() / max * size.height).coerceAtLeast(2.dp.toPx())
-                    drawRoundRect(
-                        if (value > 0) HealthBlue else HealthBlue.copy(alpha = 0.16f),
-                        topLeft = Offset(hour * cell + (cell - barWidth) / 2f, size.height - height),
-                        size = Size(barWidth, height),
-                        cornerRadius = CornerRadius(3.dp.toPx())
-                    )
-                }
-            }
-            ChartTimes(listOf("00:00", "06:00", "12:00", "18:00", "24:00"))
-        }
-    }
-}
-
-@Composable
-private fun MinuteLineCard(
-    day: HealthDay,
-    window: HealthDayWindow,
-    metricCode: String,
-    validRange: IntRange,
-    title: String,
-    unit: String,
-    color: Color
+private fun MinuteReadings(
+    day: HealthDay, window: HealthDayWindow, metric: String, range: IntRange,
+    title: String, unit: String, color: Color, upper: Double
 ) {
-    val readings = remember(day.minutes, metricCode) {
-        day.minutes.filter { it.metricCode == metricCode && it.valueInt in validRange }
+    val samples = remember(day.minutes, metric, range) {
+        day.minutes.filter { it.metricCode == metric && it.valueInt in range }
+            .map { TimedReading(it.epochMinuteSec, it.valueInt.toDouble()) }
     }
-    val gridColor = MaterialTheme.colorScheme.outlineVariant
-    DetailCard(title) {
-        if (readings.isEmpty()) {
-            Text("当天暂无采样", style = MaterialTheme.typography.bodyMedium)
-        } else {
-            val min = readings.minOf { it.valueInt }
-            val max = readings.maxOf { it.valueInt }
-            val lower = min - 2
-            val span = (max + 2 - lower).toFloat()
-            val length = window.endSec + 1 - window.startSec
-            Text("最低 $min$unit · 最高 $max$unit", style = MaterialTheme.typography.bodyMedium)
-            Canvas(Modifier.fillMaxWidth().height(180.dp)) {
-                val inset = 4.dp.toPx()
-                val width = size.width - 2 * inset
-                val height = size.height - 2 * inset
-                for (line in 0..3) {
-                    val y = inset + height * line / 3
-                    drawLine(gridColor, Offset(inset, y), Offset(inset + width, y), 1.dp.toPx())
-                }
-                val path = Path()
-                readings.forEachIndexed { i, sample ->
-                    val x = inset + width * (sample.epochMinuteSec - window.startSec).toFloat() / length
-                    val y = inset + height * (1f - (sample.valueInt - lower) / span)
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    if (readings.size == 1) drawCircle(color, 3.dp.toPx(), Offset(x, y))
-                }
-                drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
-            }
-            ChartTimes(dayTimeTicks(window))
-        }
-    }
-}
-
-private val timeOfDayFormat = DateTimeFormatter.ofPattern("HH:mm")
-
-private fun dayTimeTicks(window: HealthDayWindow): List<String> {
-    val length = window.endSec + 1 - window.startSec
-    return (0..3).map { part ->
-        Instant.ofEpochSecond(window.startSec + length * part / 4).atZone(window.zone).format(timeOfDayFormat)
-    } + "24:00"
+    DailyReadingChart(title, window, unit, listOf(ChartSeries(title, color, samples)), 60 * 60L, upper)
 }
 
 @Composable
-private fun ChartTimes(labels: List<String>) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        for (label in labels) Text(label, style = MaterialTheme.typography.labelSmall)
-    }
-}
-
-@Composable
-private fun HrvTrendCard(hrvSamples: List<HrvSampleEntity>, window: HealthDayWindow) {
-    val recent = remember(hrvSamples) {
-        hrvSamples.filter { it.sdnn in 0.5f..500f && it.rmssd in 0.5f..500f }
-            .sortedBy { it.startEpochSec }
-    }
-    val sdnn = remember(recent) { recent.map { it.sdnn } }
-    val rmssd = remember(recent) { recent.map { it.rmssd } }
-    val gridColor = MaterialTheme.colorScheme.surfaceVariant
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text("HRV 曲线", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (recent.isEmpty()) {
-                Text(
-                    "当天暂无 HRV 采样",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    HrvTrendStats("SDNN", sdnn, Modifier.weight(1f))
-                    HrvTrendStats("RMSSD", rmssd, Modifier.weight(1f))
-                }
-                Canvas(modifier = Modifier.fillMaxWidth().height(128.dp)) {
-                    val min = minOf(sdnn.min(), rmssd.min())
-                    val max = maxOf(sdnn.max(), rmssd.max())
-                    val span = (max - min).coerceAtLeast(1f)
-                    val center = min + (max - min) / 2f
-                    val inset = 3.dp.toPx()
-                    val plotWidth = (size.width - 2 * inset).coerceAtLeast(0f)
-                    val plotHeight = size.height - 2 * inset
-                    val length = window.endSec + 1 - window.startSec
-                    fun xFor(index: Int) = inset + plotWidth *
-                        (recent[index].startEpochSec - window.startSec).toFloat() / length
-                    fun yFor(value: Float) = size.height / 2f - (value - center) / span * plotHeight
-                    for (line in 0..2) {
-                        val y = inset + plotHeight * line / 2f
-                        drawLine(gridColor, Offset(inset, y), Offset(inset + plotWidth, y), 1.dp.toPx())
-                    }
-
-                    val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                    fun series(values: List<Float>, color: Color) {
-                        if (values.size == 1) {
-                            drawCircle(color, 3.dp.toPx(), Offset(xFor(0), yFor(values.first())))
-                        } else {
-                            val curve = Path().apply {
-                                moveTo(xFor(0), yFor(values.first()))
-                                for (index in 1 until values.size) lineTo(xFor(index), yFor(values[index]))
-                            }
-                            drawPath(curve, color, style = stroke)
-                        }
-                    }
-                    series(sdnn, HealthTeal)
-                    series(rmssd, HealthBlue)
-                }
-                ChartTimes(dayTimeTicks(window))
-                Text(
-                    "SDNN (青) · RMSSD (蓝)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HrvTrendStats(label: String, values: List<Float>, modifier: Modifier) {
-    Column(modifier) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
-        Text(
-            String.format(Locale.US, "最新 %.1f ms", values.last()),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
+private fun HrvDetails(samples: List<HrvSampleEntity>, window: HealthDayWindow) {
+    val series = remember(samples) {
+        val valid = samples.filter { it.sdnn in 0.5f..500f && it.rmssd in 0.5f..500f }
+        listOf(
+            ChartSeries("SDNN", HealthTeal, valid.map { TimedReading(it.startEpochSec, it.sdnn.toDouble()) }),
+            ChartSeries("RMSSD", HealthBlue, valid.map { TimedReading(it.startEpochSec, it.rmssd.toDouble()) })
         )
-        Text(
-            String.format(Locale.US, "平均 %.1f ms\n最低 %.1f ms\n最高 %.1f ms", values.average(), values.min(), values.max()),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    }
+    DailyReadingChart("HRV 曲线", window, "ms", series, 60 * 60L)
+    if (series.first().values.isNotEmpty()) DetailCard("当日 HRV") {
+        for (line in series) {
+            val readings = line.values.map { it.value }
+            Text("${line.label}  平均 ${formatDecimal(readings.average(), 1)} ms",
+                color = line.color, style = MaterialTheme.typography.titleSmall)
+            Text("最低 ${formatDecimal(readings.min(), 1)} · 最高 ${formatDecimal(readings.max(), 1)} ms",
+                style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
@@ -376,6 +213,7 @@ private fun WorkoutHistorySection(
     detailPoints: List<WorkoutDetailPointEntity>,
     paces: List<WorkoutPaceEntity>,
     recovery: WorkoutRecoveryEntity?,
+    window: HealthDayWindow,
     onSelectWorkout: (Int) -> Unit,
     onRefreshWorkoutDetail: (Int) -> Unit
 ) {
@@ -428,6 +266,7 @@ private fun WorkoutHistorySection(
                         WorkoutDetailCard(
                             workoutPoints,
                             workoutPaces,
+                            window,
                             onRefresh = { onRefreshWorkoutDetail(workout.recordId) },
                             modifier = Modifier.bringIntoViewRequester(requester)
                                 .onGloballyPositioned { detailPlaced = true }
@@ -453,6 +292,7 @@ private fun WorkoutHistorySection(
 private fun WorkoutDetailCard(
     detailPoints: List<WorkoutDetailPointEntity>,
     paces: List<WorkoutPaceEntity>,
+    window: HealthDayWindow,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -482,7 +322,7 @@ private fun WorkoutDetailCard(
                     Text("刷新详情")
                 }
             }
-            WorkoutCurves(detailPoints)
+            WorkoutCurves(detailPoints, window)
             if (postureStats.isNotEmpty()) {
                 Text(postureStats.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             }
@@ -503,60 +343,15 @@ private fun WorkoutDetailCard(
 }
 
 @Composable
-private fun WorkoutCurves(detailPoints: List<WorkoutDetailPointEntity>) {
-    val heartRates = remember(detailPoints) {
-        detailPoints.mapNotNull { point ->
-            point.heartRate?.takeIf { it in 30..240 }?.let { point.epochSec to it }
+private fun WorkoutCurves(points: List<WorkoutDetailPointEntity>, window: HealthDayWindow) {
+    val series = remember(points) {
+        val heart = points.mapNotNull { point ->
+            point.heartRate?.takeIf { it in 30..240 }?.let { TimedReading(point.epochSec, it.toDouble()) }
         }
-    }
-    val cadences = remember(detailPoints) {
-        detailPoints.mapNotNull { point ->
-            point.stepFreq?.takeIf { it in 1..254 }?.let { point.epochSec to it }
+        val cadence = points.mapNotNull { point ->
+            point.stepFreq?.takeIf { it in 1..254 }?.let { TimedReading(point.epochSec, it.toDouble()) }
         }
+        listOf(ChartSeries("心率", HealthHeartCoral, heart), ChartSeries("步频", HealthBlue, cadence))
     }
-    if (heartRates.isEmpty() && cadences.isEmpty()) {
-        Text("暂无有效心率或步频打点", style = MaterialTheme.typography.bodySmall)
-        return
-    }
-
-    val startSec = detailPoints.first().epochSec
-    val duration = (detailPoints.last().epochSec - startSec).coerceAtLeast(1L)
-    val low = minOf(heartRates.minOfOrNull { it.second } ?: 255, cadences.minOfOrNull { it.second } ?: 255)
-    val high = maxOf(heartRates.maxOfOrNull { it.second } ?: 0, cadences.maxOfOrNull { it.second } ?: 0)
-    val center = (low + high) / 2f
-    val span = (high - low).coerceAtLeast(20)
-    Canvas(Modifier.fillMaxWidth().height(110.dp)) {
-        val inset = 4.dp.toPx()
-        val plotWidth = (size.width - 2 * inset).coerceAtLeast(0f)
-        val plotHeight = (size.height - 2 * inset).coerceAtLeast(0f)
-
-        fun drawSeries(samples: List<Pair<Long, Int>>, color: Color) {
-            if (samples.isEmpty()) return
-            fun position(time: Long, value: Int): Offset = Offset(
-                x = inset + (time - startSec).toFloat() / duration * plotWidth,
-                y = size.height / 2f - (value - center) / span * plotHeight
-            )
-            val first = position(samples.first().first, samples.first().second)
-            if (samples.size == 1) {
-                drawCircle(color, radius = 3.dp.toPx(), center = first)
-                return
-            }
-            val path = Path().apply {
-                moveTo(first.x, first.y)
-                for (index in 1 until samples.size) {
-                    val (time, value) = samples[index]
-                    val point = position(time, value)
-                    lineTo(point.x, point.y)
-                }
-            }
-            drawPath(path, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-        }
-
-        drawSeries(heartRates, HealthHeartCoral)
-        drawSeries(cadences, HealthBlue)
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (heartRates.isNotEmpty()) Text("心率 (bpm)", color = HealthHeartCoral, style = MaterialTheme.typography.labelSmall)
-        if (cadences.isNotEmpty()) Text("步频 (步/分)", color = HealthBlue, style = MaterialTheme.typography.labelSmall)
-    }
+    DailyReadingPlot("锻炼心率与步频", window, "/分", series, 20 * 60L)
 }

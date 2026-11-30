@@ -74,7 +74,7 @@ internal fun activityTimeBuckets(
 internal fun formatActivityCalories(rawCalories: Long): String =
     formatDecimal(rawCalories / CALORIES_PER_KCAL, if (rawCalories in 1..99) 3 else 1)
 
-private fun formatDecimal(value: Double, decimals: Int): String =
+internal fun formatDecimal(value: Double, decimals: Int): String =
     NumberFormat.getNumberInstance().apply { maximumFractionDigits = decimals }.format(value)
 
 internal fun HealthDayWindow.chartTime(time: Long): String =
@@ -194,11 +194,16 @@ private fun tickInterval(ceiling: Double): Double {
     return listOf(1.0, 2.0, 2.5, 5.0, 10.0).first { it >= scaled / magnitude } * magnitude
 }
 
+internal fun numericTicks(maximum: Double): List<Double> {
+    val step = tickInterval(maximum.coerceAtLeast(5.0))
+    return (0..5).map { it * step }
+}
+
 internal fun fractionOfTime(time: Long, start: Long, end: Long): Float =
     ((time - start).toDouble() / (end - start).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
 
 @Composable
-private fun DayPlot(
+internal fun DayPlot(
     window: HealthDayWindow,
     ticks: List<Double>,
     guide: Long?,
@@ -207,21 +212,31 @@ private fun DayPlot(
     anchors: List<Long>,
     drawSeries: DrawScope.(Float, Float) -> Unit
 ) {
+    val end = window.endSec + 1
+    val xLabels = remember(window) {
+        ((0..3).map { window.date.atTime(it * 6, 0).atZone(window.zone).toEpochSecond() } + end)
+            .map { it to window.chartTime(it) }
+    }
+    TimePlot(window.startSec, end, xLabels, ticks, guide, onSelect, accessibilityLabel, anchors, drawSeries)
+}
+
+@Composable
+internal fun TimePlot(
+    start: Long, end: Long, xTicks: List<Pair<Long, String>>, ticks: List<Double>, guide: Long?,
+    onSelect: (Long) -> Unit, accessibilityLabel: String, anchors: List<Long>,
+    drawSeries: DrawScope.(Float, Float) -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val textStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
     val measurer = rememberTextMeasurer()
     val labels = remember(ticks, measurer, textStyle) { ticks.map { measurer.measure(formatDecimal(it, 1), textStyle) } }
     val gutter = (labels.maxOfOrNull { it.size.width } ?: 0).toFloat()
-    val end = window.endSec + 1
-    val xTimes = remember(window) {
-        (0..3).map { window.date.atTime(it * 6, 0).atZone(window.zone).toEpochSecond() } + end
-    }
-    val xLabels = remember(window, measurer, textStyle) { xTimes.map { measurer.measure(window.chartTime(it), textStyle) } }
+    val xLabels = remember(xTicks, measurer, textStyle) { xTicks.map { measurer.measure(it.second, textStyle) } }
     val plotRight: (Float, Float) -> Float = { width, gap -> (width - gutter - gap).coerceAtLeast(1f) }
     val axisGap = 8.dp
     Canvas(
         Modifier.fillMaxWidth().height(198.dp)
-            .timelineSelection(accessibilityLabel, guide, anchors, window.startSec, end, onSelect) { width ->
+            .timelineSelection(accessibilityLabel, guide, anchors, start, end, onSelect) { width ->
                 plotRight(width, axisGap.toPx())
             }
     ) {
@@ -238,8 +253,8 @@ private fun DayPlot(
             drawText(label, topLeft = Offset(width + axisGap.toPx(), y - label.size.height / 2f))
         }
         val dashed = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))
-        xTimes.forEachIndexed { index, time ->
-            val x = width * fractionOfTime(time, window.startSec, end)
+        xTicks.forEachIndexed { index, (time, _) ->
+            val x = width * fractionOfTime(time, start, end)
             drawLine(colors.outlineVariant, Offset(x, 0f), Offset(x, height), stroke, pathEffect = dashed)
             val label = xLabels[index]
             val labelX = (x - label.size.width / 2f).coerceIn(0f, (width - label.size.width).coerceAtLeast(0f))
@@ -247,7 +262,7 @@ private fun DayPlot(
         }
         drawSeries(width, height)
         guide?.let {
-            val x = width * fractionOfTime(it, window.startSec, end)
+            val x = width * fractionOfTime(it, start, end)
             drawLine(colors.onSurfaceVariant.copy(alpha = 0.75f), Offset(x, 0f), Offset(x, height), stroke)
         }
         drawContext.canvas.restore()

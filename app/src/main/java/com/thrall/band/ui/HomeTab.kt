@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Hotel
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MonitorHeart
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
+import com.thrall.band.ble.protocol.BODY_ENERGY_METRIC
 import com.thrall.band.ble.protocol.SleepScoreEstimator
 import com.thrall.band.ble.protocol.SportTypeMapper
 import com.thrall.band.data.DeviceMetadataUiState
@@ -69,6 +71,7 @@ import com.thrall.band.ui.theme.HealthSleepLight
 import com.thrall.band.ui.theme.HealthSleepRem
 import com.thrall.band.ui.theme.HealthTeal
 import java.util.Locale
+import java.time.ZoneId
 
 internal enum class HealthMetric(val title: String) {
     ACTIVITY("活动"), // Retained for saved navigation state from older installations.
@@ -76,6 +79,7 @@ internal enum class HealthMetric(val title: String) {
     BLOOD_OXYGEN("血氧"),
     HRV("HRV"),
     SLEEP("睡眠"),
+    BODY_ENERGY("身体能量"),
     CALORIES("卡路里"),
     STEPS("步数"),
     WORKOUT_DURATION("锻炼时长"),
@@ -97,18 +101,22 @@ private data class HealthTile(
 internal fun HomeTab(
     day: HealthDay,
     metadata: DeviceMetadataUiState,
+    zone: ZoneId,
     scrollState: ScrollState,
     onOpenDetail: (HealthMetric) -> Unit
 ) {
     val heart = remember(day.minutes) { day.recentReadings("DYNAMIC_HEART_RATE", 30..220) }
     val oxygen = remember(day.minutes) { day.recentReadings("BLOOD_OXYGEN", 70..100) }
     val stress = remember(day.minutes) { day.recentReadings(STRESS_METRIC_CODE, 1..100) }
+    val energy = remember(day.minutes) { day.recentReadings(BODY_ENERGY_METRIC, 0..100) }
+    val window = remember(day.date, zone) { HealthDayWindow(day.date, zone) }
+    val exercise = remember(day, window) { day.exerciseSeconds(window) }
     val resting = day.summary?.restingHr?.takeIf { it in 30..220 }
         ?: day.minutes.lastOrNull {
             (it.metricCode == "RESTING_HEART_RATE" || it.metricCode == "RESTING_HEART_RATE_V2") && it.valueInt in 30..220
         }?.valueInt
-    val activeHours = remember(day.date, day.minutes) {
-        day.hourlySteps(HealthDayWindow(day.date)).recordedActivityHours()
+    val activeHours = remember(window, day.minutes) {
+        day.hourlySteps(window).recordedActivityHours()
     }
     val workout = day.workouts.firstOrNull()
     val vitals = listOf(
@@ -122,12 +130,14 @@ internal fun HomeTab(
             day.calories?.let { "目标 ${metadata.calorieGoal} 千卡" }, Icons.Rounded.LocalFireDepartment, HealthOrange),
         HealthTile(HealthMetric.STEPS, day.steps?.let { "$it 步" },
             day.steps?.let { "目标 ${metadata.stepGoal} 步" }, Icons.AutoMirrored.Rounded.DirectionsWalk, HealthBlue),
-        HealthTile(HealthMetric.WORKOUT_DURATION, day.workoutDurationSec?.let(::formatWorkoutDuration),
-            day.workouts.takeIf { it.isNotEmpty() }?.let { "${it.size} 条锻炼记录" }, Icons.Rounded.Timer, HealthOrange),
+        HealthTile(HealthMetric.WORKOUT_DURATION, "${exercise / 60} 分钟",
+            "目标 ${metadata.activeMinutesGoal} 分钟", Icons.Rounded.Timer, HealthOrange),
         HealthTile(HealthMetric.ACTIVE_HOURS, activeHours?.let { "$it 小时" },
             activeHours?.let { "按分钟步数估算" }, Icons.Rounded.Schedule, HealthTeal),
         HealthTile(HealthMetric.STRESS, stress.lastOrNull()?.let { "$it 分" },
             stress.lastOrNull()?.let { "最近一次" }, Icons.Rounded.SelfImprovement, HealthTeal),
+        HealthTile(HealthMetric.BODY_ENERGY, energy.lastOrNull()?.let { "$it 分" },
+            null, Icons.Rounded.Bolt, HealthTeal, energy),
         HealthTile(HealthMetric.WORKOUT, workout?.let { SportTypeMapper.label(it.sportType) },
             workout?.let { "当天 ${day.workouts.size} 条" }, Icons.AutoMirrored.Rounded.DirectionsRun, HealthOrange)
     )
@@ -141,7 +151,7 @@ internal fun HomeTab(
         ) {
             HomeCard {
                 Text("活动", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                ActivityRingsSummary(day, metadata, ringSize)
+                ActivityRingsSummary(day, metadata, exercise, ringSize)
             }
             TileRows(vitals, columns, onOpenDetail)
             HrvHomeCard(day) { onOpenDetail(HealthMetric.HRV) }
@@ -155,14 +165,13 @@ private fun HealthDay.recentReadings(metric: String, validRange: IntRange): List
     minutes.asSequence().filter { it.metricCode == metric && it.valueInt in validRange }.map { it.valueInt }.toList().takeLast(36)
 
 @Composable
-private fun ActivityRingsSummary(day: HealthDay, metadata: DeviceMetadataUiState, ringSize: Dp) {
+private fun ActivityRingsSummary(day: HealthDay, metadata: DeviceMetadataUiState, duration: Long, ringSize: Dp) {
     val steps = day.steps
     val calories = day.calories
-    val duration = day.workoutDurationSec
     val scores = listOf(
         (steps ?: 0).toFloat() / metadata.stepGoal.coerceAtLeast(1) to HealthBlue,
         (calories ?: 0).toFloat() / metadata.calorieGoal.coerceAtLeast(1) to HealthOrange,
-        (duration ?: 0L) / (metadata.activeMinutesGoal.coerceAtLeast(1) * 60f) to HealthTeal
+        duration / (metadata.activeMinutesGoal.coerceAtLeast(1) * 60f) to HealthTeal
     )
     Row(
         Modifier.fillMaxWidth(),
@@ -182,8 +191,8 @@ private fun ActivityRingsSummary(day: HealthDay, metadata: DeviceMetadataUiState
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             RingLegend("步数", steps?.let { "$it / ${metadata.stepGoal} 步" }, HealthBlue)
-            RingLegend("活动热量", calories?.let { "$it 千卡" }, HealthOrange)
-            RingLegend("锻炼时长", duration?.let(::formatWorkoutDuration), HealthTeal)
+            RingLegend("活动热量", "${calories ?: "—"} / ${metadata.calorieGoal} 千卡", HealthOrange)
+            RingLegend("锻炼时长", "${duration / 60} / ${metadata.activeMinutesGoal} 分钟", HealthTeal)
         }
     }
 }
@@ -329,12 +338,6 @@ private fun SleepHomeCard(day: HealthDay, onClick: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-}
-
-internal fun formatWorkoutDuration(seconds: Long): String = when {
-    seconds >= 3_600 -> "${seconds / 3_600} 小时 ${seconds / 60 % 60} 分"
-    seconds >= 60 -> "${seconds / 60} 分 ${seconds % 60} 秒"
-    else -> "$seconds 秒"
 }
 
 internal fun workoutSummaryMetrics(workout: WorkoutSummaryEntity): String {

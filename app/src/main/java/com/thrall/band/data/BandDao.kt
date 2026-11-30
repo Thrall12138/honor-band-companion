@@ -4,6 +4,8 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -101,6 +103,19 @@ interface BandDao {
 
     @Query("SELECT * FROM minute_samples WHERE epochMinuteSec >= :startSec AND epochMinuteSec <= :endSec ORDER BY epochMinuteSec ASC")
     fun observeMinuteSamples(startSec: Long, endSec: Long): Flow<List<MinuteSampleEntity>>
+
+    @RawQuery(observedEntities = [MinuteSampleEntity::class])
+    fun observeDailyMinuteTotals(query: SupportSQLiteQuery): Flow<List<DailyMinuteTotals>>
+
+    @Query("SELECT * FROM daily_summary WHERE dayEpochSec BETWEEN :startSec AND :endSec")
+    fun observeSummaries(startSec: Long, endSec: Long): Flow<List<DailySummaryEntity>>
+
+    @Query("""
+        SELECT * FROM workout_summaries WHERE startEpochSec <= :endSec
+            AND (startEpochSec >= :startSec OR startEpochSec + durationSec > :startSec)
+        ORDER BY startEpochSec DESC
+    """)
+    fun observeWorkoutsOverlapping(startSec: Long, endSec: Long): Flow<List<WorkoutSummaryEntity>>
 
     @Query("SELECT * FROM sleep_segments WHERE sessionDaySec = :daySec ORDER BY startEpochSec ASC")
     fun observeSleepSegments(daySec: Long): Flow<List<SleepSegmentEntity>>
