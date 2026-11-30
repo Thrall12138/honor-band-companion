@@ -108,7 +108,9 @@ internal fun HomeTab(
     val heart = remember(day.minutes) { day.recentReadings("DYNAMIC_HEART_RATE", 30..220) }
     val oxygen = remember(day.minutes) { day.recentReadings("BLOOD_OXYGEN", 70..100) }
     val stress = remember(day.minutes) { day.recentReadings(STRESS_METRIC_CODE, 1..100) }
-    val energy = remember(day.minutes) { day.recentReadings(BODY_ENERGY_METRIC, 0..100) }
+    val energy = remember(day.minutes) {
+        day.minutes.lastOrNull { it.metricCode == BODY_ENERGY_METRIC && it.valueInt in 0..100 }?.valueInt
+    }
     val window = remember(day.date, zone) { HealthDayWindow(day.date, zone) }
     val exercise = remember(day, window) { day.exerciseSeconds(window) }
     val resting = day.summary?.restingHr?.takeIf { it in 30..220 }
@@ -136,8 +138,8 @@ internal fun HomeTab(
             activeHours?.let { "按分钟步数估算" }, Icons.Rounded.Schedule, HealthTeal),
         HealthTile(HealthMetric.STRESS, stress.lastOrNull()?.let { "$it 分" },
             stress.lastOrNull()?.let { "最近一次" }, Icons.Rounded.SelfImprovement, HealthTeal),
-        HealthTile(HealthMetric.BODY_ENERGY, energy.lastOrNull()?.let { "$it 分" },
-            null, Icons.Rounded.Bolt, HealthTeal, energy),
+        HealthTile(HealthMetric.BODY_ENERGY, energy?.let { "$it 分" },
+            null, Icons.Rounded.Bolt, HealthTeal),
         HealthTile(HealthMetric.WORKOUT, workout?.let { SportTypeMapper.label(it.sportType) },
             workout?.let { "当天 ${day.workouts.size} 条" }, Icons.AutoMirrored.Rounded.DirectionsRun, HealthOrange)
     )
