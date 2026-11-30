@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +87,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var returnTab by rememberSaveable { mutableIntStateOf(0) }
     var savedDetail by rememberSaveable { mutableStateOf<HealthMetric?>(null) }
     val detail = savedDetail?.takeUnless { it == HealthMetric.ACTIVITY }
+    var sleepPeriod by rememberSaveable { mutableStateOf(SleepPeriod.DAY) }
     var savedDevicePage by rememberSaveable { mutableStateOf<DevicePage?>(null) }
     val devicePage = savedDevicePage?.takeUnless { it == DevicePage.MORE }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
@@ -234,19 +236,41 @@ fun MainScreen(viewModel: MainViewModel) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (selectedTab) {
                         0 -> Column(Modifier.fillMaxSize()) {
-                            HealthDayControls(selectedDate, today, viewModel::shiftHistoryDay)
                             val metric = detail
+                            if (metric == HealthMetric.SLEEP) {
+                                SleepPeriodControls(sleepPeriod, selectedDate, today, { sleepPeriod = it },
+                                    viewModel::selectHistoryDate)
+                            } else {
+                                HealthDayControls(selectedDate, today, viewModel::shiftHistoryDay)
+                            }
                             if (metric == null) {
                                 PullToRefreshBox(isRefreshing = isSyncing, onRefresh = viewModel::syncNow) {
-                                    HomeTab(currentDay, metadata, homeScroll) { savedDetail = it }
+                                    HomeTab(currentDay, metadata, homeScroll) {
+                                        if (it == HealthMetric.SLEEP) sleepPeriod = SleepPeriod.DAY
+                                        savedDetail = it
+                                    }
                                 }
                             } else {
                                 LaunchedEffect(metric, selectedDate, connectionState) {
                                     if (metric == HealthMetric.SLEEP) viewModel.refreshSleepForToday(selectedDate)
                                 }
+                                val sleepSessions = if (metric == HealthMetric.SLEEP && sleepPeriod != SleepPeriod.DAY) {
+                                    val periodWindow = sleepPeriod.window(selectedDate)
+                                    key(periodWindow, calendar.zone) {
+                                        val periods = remember(periodWindow, calendar.zone) {
+                                            viewModel.observeSleepPeriod(periodWindow, calendar.zone)
+                                        }
+                                        val sessions by periods.collectAsState(initial = emptyMap())
+                                        sessions
+                                    }
+                                } else emptyMap()
                                 HealthDetailScreen(
                                     metric, currentDay, metadata, selectedWorkoutId, selectedWorkoutPoints, selectedWorkoutPaces,
-                                    selectedWorkoutRecovery, calendar.zone,
+                                    selectedWorkoutRecovery, calendar.zone, sleepPeriod, sleepSessions,
+                                    onOpenSleepDay = {
+                                        viewModel.selectHistoryDate(it)
+                                        sleepPeriod = SleepPeriod.DAY
+                                    },
                                     viewModel::selectWorkout, viewModel::refreshSelectedWorkoutDetail
                                 )
                             }

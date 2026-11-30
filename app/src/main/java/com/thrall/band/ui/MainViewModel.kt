@@ -45,6 +45,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.ZoneId
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -77,6 +78,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) { date, zone -> date to zone }
         .flatMapLatest { (date, zone) -> repository.observeHealthDay(date, zone) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HealthDay(_selectedHistoryDate.value))
+
+    internal fun observeSleepPeriod(window: SleepPeriodWindow, zone: ZoneId) =
+        repository.observeSleepPeriod(window.start, window.endExclusive, zone)
 
     private val _selectedWorkoutId = MutableStateFlow<Int?>(null)
     val selectedWorkoutId: StateFlow<Int?> = _selectedWorkoutId.asStateFlow()

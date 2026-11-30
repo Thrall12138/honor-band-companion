@@ -34,20 +34,32 @@ internal fun formatHealthDate(date: LocalDate): String = date.format(healthDateF
 
 @Composable
 internal fun HealthDayControls(date: LocalDate, today: LocalDate, onShiftDay: (Long) -> Unit) {
+    HealthDateControls(
+        label = if (date == today) "今天 · ${formatHealthDate(date)}" else formatHealthDate(date),
+        canGoNext = date < today,
+        previousDescription = "前一天",
+        nextDescription = "后一天",
+        onPrevious = { onShiftDay(-1) },
+        onNext = { onShiftDay(1) }
+    )
+}
+
+@Composable
+internal fun HealthDateControls(
+    label: String, canGoNext: Boolean, previousDescription: String, nextDescription: String,
+    onPrevious: () -> Unit, onNext: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = { onShiftDay(-1) }) {
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "前一天")
+        IconButton(onClick = onPrevious) {
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = previousDescription)
         }
-        Text(
-            if (date == today) "今天 · ${formatHealthDate(date)}" else formatHealthDate(date),
-            style = MaterialTheme.typography.titleMedium
-        )
-        IconButton(onClick = { onShiftDay(1) }, enabled = date < today) {
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "后一天")
+        Text(label, style = MaterialTheme.typography.titleMedium)
+        IconButton(onClick = onNext, enabled = canGoNext) {
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = nextDescription)
         }
     }
 }

@@ -109,12 +109,25 @@ class BandRepository internal constructor(
             )
         }
         val sleep = dao.observeSleepSessionInRange(start, end).flatMapLatest { session ->
-            if (session == null) flowOf(null to emptyList())
-            else dao.observeSleepSegments(session.sessionDaySec).map { session to it }
+            if (session == null) flowOf(HealthDay(date))
+            else dao.observeSleepSegments(session.sessionDaySec).flatMapLatest { segments ->
+                val detail = HealthDay(date, sleep = session, sleepSegments = segments)
+                val timeline = sleepTimeline(session, segments)
+                if (timeline == null) flowOf(detail)
+                else dao.observeHrvSamplesOverlapping(timeline.startSec, timeline.endSec)
+                    .map { detail.copy(sleepHrv = timeline.averageHrv(it)) }
+                    .onStart { emit(detail) }
+            }
         }
-        combine(measurements, sleep) { day, (session, segments) ->
-            day.copy(sleep = session, sleepSegments = segments)
+        combine(measurements, sleep) { day, detail ->
+            day.copy(sleep = detail.sleep, sleepSegments = detail.sleepSegments, sleepHrv = detail.sleepHrv)
         }.onStart { emit(HealthDay(date)) }
+    }
+
+    internal fun observeSleepPeriod(start: LocalDate, endExclusive: LocalDate, zone: ZoneId) = observeHealth { dao ->
+        dao.observeSleepSessionsInRange(start.atStartOfDay(zone).toEpochSecond(),
+            endExclusive.atStartOfDay(zone).toEpochSecond() - 1)
+            .map { it.mainSleepsByWakeDay(zone) }
     }
 
     suspend fun syncGoalsToBand(stepGoal: Int, calorieGoal: Int, activeMinutesGoal: Int): Boolean {

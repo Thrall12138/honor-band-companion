@@ -142,8 +142,17 @@ interface BandDao {
     """)
     fun observeSleepSessionInRange(startSec: Long, endSec: Long): Flow<SleepSessionEntity?>
 
+    @Query("""
+        SELECT * FROM sleep_sessions
+        WHERE (CASE WHEN sleepEndSec > 0 THEN sleepEndSec ELSE sessionDaySec END) BETWEEN :startSec AND :endSec
+    """)
+    fun observeSleepSessionsInRange(startSec: Long, endSec: Long): Flow<List<SleepSessionEntity>>
+
     @Query("SELECT * FROM hrv_samples WHERE startEpochSec >= :startSec AND startEpochSec <= :endSec ORDER BY startEpochSec ASC")
     fun observeHrvSamplesInWindow(startSec: Long, endSec: Long): Flow<List<HrvSampleEntity>>
+
+    @Query("SELECT * FROM hrv_samples WHERE startEpochSec < :endSec AND endEpochSec >= :startSec")
+    fun observeHrvSamplesOverlapping(startSec: Long, endSec: Long): Flow<List<HrvSampleEntity>>
 
     @Query("SELECT * FROM daily_summary ORDER BY dayEpochSec DESC")
     suspend fun getAllDailySummaries(): List<DailySummaryEntity>

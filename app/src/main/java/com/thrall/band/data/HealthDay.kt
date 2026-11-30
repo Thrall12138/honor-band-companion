@@ -22,7 +22,8 @@ internal data class HealthDay(
     val intensity: List<IntensityStateEntity> = emptyList(),
     val workouts: List<WorkoutSummaryEntity> = emptyList(),
     val sleep: SleepSessionEntity? = null,
-    val sleepSegments: List<SleepSegmentEntity> = emptyList()
+    val sleepSegments: List<SleepSegmentEntity> = emptyList(),
+    val sleepHrv: SleepHrvAverage? = null
 ) {
     val steps: Int?
         get() = summary?.totalSteps ?: minutes.filter { it.metricCode == "STEPS" && it.valueInt >= 0 }

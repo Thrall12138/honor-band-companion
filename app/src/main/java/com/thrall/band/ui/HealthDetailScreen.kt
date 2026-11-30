@@ -43,12 +43,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
-import com.thrall.band.ble.protocol.SleepScoreEstimator
 import com.thrall.band.ble.protocol.SportTypeMapper
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.HealthDay
 import com.thrall.band.data.HealthDayWindow
 import com.thrall.band.data.HrvSampleEntity
+import com.thrall.band.data.SleepSessionEntity
 import com.thrall.band.data.WorkoutDetailPointEntity
 import com.thrall.band.data.WorkoutPaceEntity
 import com.thrall.band.data.WorkoutRecoveryEntity
@@ -57,13 +57,10 @@ import com.thrall.band.data.recordedActivityHours
 import com.thrall.band.ui.theme.HealthBlue
 import com.thrall.band.ui.theme.HealthHeartCoral
 import com.thrall.band.ui.theme.HealthOrange
-import com.thrall.band.ui.theme.HealthSleepAwake
-import com.thrall.band.ui.theme.HealthSleepDeep
-import com.thrall.band.ui.theme.HealthSleepLight
-import com.thrall.band.ui.theme.HealthSleepRem
 import com.thrall.band.ui.theme.HealthTeal
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.ZoneId
 import java.util.Date
@@ -79,12 +76,15 @@ internal fun HealthDetailScreen(
     workoutPaces: List<WorkoutPaceEntity>,
     workoutRecovery: WorkoutRecoveryEntity?,
     zone: ZoneId,
+    sleepPeriod: SleepPeriod,
+    sleepSessions: Map<LocalDate, SleepSessionEntity>,
+    onOpenSleepDay: (LocalDate) -> Unit,
     onSelectWorkout: (Int) -> Unit,
     onRefreshWorkout: (Int) -> Unit
 ) {
     val window = remember(day.date, zone) { HealthDayWindow(day.date, zone) }
     val scrollState = rememberScrollState()
-    LaunchedEffect(day.date) { scrollState.scrollTo(0) }
+    LaunchedEffect(day.date, sleepPeriod) { scrollState.scrollTo(0) }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -92,14 +92,16 @@ internal fun HealthDetailScreen(
     ) {
         when (metric) {
             HealthMetric.ACTIVITY -> Unit
-            HealthMetric.HEART_RATE -> MinuteLineCard(day, window, "DYNAMIC_HEART_RATE", 30..220,
-                "心率曲线", " bpm", HealthHeartCoral)
+            HealthMetric.HEART_RATE -> HeartRateTimeline(day.minutes, window, HealthHeartCoral)
             HealthMetric.BLOOD_OXYGEN -> MinuteLineCard(day, window, "BLOOD_OXYGEN", 70..100,
                 "血氧曲线", "%", HealthBlue)
-            HealthMetric.CALORIES -> GoalSummaryCard("活动消耗", day.calories, metadata.calorieGoal, "千卡")
+            HealthMetric.CALORIES -> {
+                ActivityTimeline(day.minutes, window, isCalories = true, color = HealthOrange)
+                GoalSummaryCard("活动消耗", day.calories, metadata.calorieGoal, "千卡")
+            }
             HealthMetric.STEPS -> {
+                ActivityTimeline(day.minutes, window, isCalories = false, color = HealthBlue)
                 GoalSummaryCard("当日步数", day.steps, metadata.stepGoal, "步")
-                HourlyStepsCard(day, window)
             }
             HealthMetric.WORKOUT_DURATION -> WorkoutDurationCard(day, window)
             HealthMetric.ACTIVE_HOURS -> {
@@ -114,7 +116,11 @@ internal fun HealthDetailScreen(
             HealthMetric.STRESS -> MinuteLineCard(day, window, STRESS_METRIC_CODE, 1..100,
                 "压力曲线", " 分", HealthTeal)
             HealthMetric.HRV -> HrvTrendCard(day.hrv, window)
-            HealthMetric.SLEEP -> SleepDetails(day)
+            HealthMetric.SLEEP -> if (sleepPeriod == SleepPeriod.DAY) {
+                SleepDayDetails(day, zone)
+            } else {
+                SleepPeriodDetails(sleepPeriod, sleepPeriod.window(day.date), sleepSessions, onOpenSleepDay)
+            }
             HealthMetric.WORKOUT -> WorkoutHistorySection(
                 day.workouts, selectedWorkoutId, workoutPoints, workoutPaces, workoutRecovery, onSelectWorkout, onRefreshWorkout
             )
@@ -166,7 +172,7 @@ private fun WorkoutDurationCard(day: HealthDay, window: HealthDayWindow) {
 }
 
 @Composable
-private fun DetailCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun DetailCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -265,50 +271,6 @@ private fun dayTimeTicks(window: HealthDayWindow): List<String> {
 private fun ChartTimes(labels: List<String>) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         for (label in labels) Text(label, style = MaterialTheme.typography.labelSmall)
-    }
-}
-
-@Composable
-private fun SleepDetails(day: HealthDay) {
-    DetailCard("睡眠分期") {
-        val sleep = day.sleep
-        if (sleep == null) {
-            Text("当天暂无睡眠记录", style = MaterialTheme.typography.bodyMedium)
-        } else {
-            val (score, estimated) = SleepScoreEstimator.resolveDisplayScore(
-                sleep.sleepScore, sleep.deepMinutes, sleep.lightMinutes, sleep.remMinutes, sleep.awakeMinutes
-            )
-            val scores = listOfNotNull(
-                if (score > 0) "${if (estimated) "评估分" else "睡眠评分"} $score" else null,
-                sleep.breathingScore.takeIf { it > 0 }?.let { "呼吸质量 $it" },
-                sleep.continuityScore.takeIf { it > 0 }?.let { "连续性 $it" }
-            )
-            if (scores.isNotEmpty()) Text(scores.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "深睡 ${sleep.deepMinutes} 分 · 浅睡 ${sleep.lightMinutes} 分 · REM ${sleep.remMinutes} 分 · 清醒 ${sleep.awakeMinutes} 分",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            val segments = day.sleepSegments
-            if (segments.isNotEmpty()) {
-                val start = segments.first().startEpochSec
-                val end = segments.maxOf { it.startEpochSec + it.durationSec }
-                val duration = (end - start).coerceAtLeast(1)
-                Canvas(Modifier.fillMaxWidth().height(132.dp)) {
-                    for (segment in segments) {
-                        val (topFraction, color) = when (segment.stageCode) {
-                            0 -> 0.05f to HealthSleepAwake
-                            1 -> 0.28f to HealthSleepRem
-                            2 -> 0.50f to HealthSleepLight
-                            3 -> 0.72f to HealthSleepDeep
-                            else -> 0.35f to HealthTeal
-                        }
-                        val x = size.width * (segment.startEpochSec - start) / duration
-                        val width = size.width * segment.durationSec / duration
-                        drawRect(color, Offset(x, size.height * topFraction), Size(width.coerceAtLeast(1f), size.height * (1f - topFraction)))
-                    }
-                }
-            }
-        }
     }
 }
 
