@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
+
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,8 +55,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
@@ -102,6 +106,15 @@ private data class HealthTile(
     val color: Color,
     val samples: List<Int>? = null
 )
+
+private val homeHorizontalPadding = 16.dp
+private val cardPadding = 16.dp
+private val cardSpacing = 8.dp
+private val tileSpacing = 12.dp
+private val tileIconSize = 18.dp
+private val tileTitleSpacing = 6.dp
+private val sparklineHeight = 32.dp
+private val emptyTileSubtitleHeight = 16.dp
 
 @Composable
 internal fun HomeTab(
@@ -155,11 +168,13 @@ internal fun HomeTab(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (fontScale > 1.4f || maxWidth < 330.dp) 1 else 2
         val ringSize = if (columns == 1) 98.dp else 134.dp
-        val standardTileSize = fontScale <= 1f && maxWidth >= 360.dp
+
+        val vitalRows = rememberTileRows(vitals, columns, maxWidth)
+        val metricRows = rememberTileRows(metrics, columns, maxWidth)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = scrollState,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = homeHorizontalPadding, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "activity") {
@@ -168,10 +183,10 @@ internal fun HomeTab(
                     ActivityRingsSummary(day, metadata, exercise, ringSize)
                 }
             }
-            tileRows(vitals, columns, standardTileSize, onOpenDetail)
+            tileRows(vitalRows, onOpenDetail)
             item(key = "hrv") { HrvHomeCard(day) { onOpenDetail(HealthMetric.HRV) } }
             item(key = "sleep") { SleepHomeCard(day) { onOpenDetail(HealthMetric.SLEEP) } }
-            tileRows(metrics, columns, standardTileSize, onOpenDetail)
+            tileRows(metricRows, onOpenDetail)
         }
     }
 }
@@ -241,43 +256,84 @@ private fun HomeCard(
         contentColor = MaterialTheme.colorScheme.onSurface
     )
     val body: @Composable ColumnScope.() -> Unit = {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        Column(Modifier.padding(cardPadding), verticalArrangement = Arrangement.spacedBy(cardSpacing), content = content)
     }
     if (onClick == null) Card(modifier = cardModifier, shape = shape, colors = colors, content = body)
     else Card(onClick, cardModifier, shape = shape, colors = colors, content = body)
 }
 
-private fun LazyListScope.tileRows(
-    tiles: List<HealthTile>, columns: Int, standardTileSize: Boolean, onOpen: (HealthMetric) -> Unit
-) {
-    items(tiles.chunked(columns), key = { it.first().metric.name + "-row" }, contentType = { "tiles" }) { row ->
-        val minHeight = if (row.first().samples == null) 112.dp else 152.dp
-        val rowHeight = when {
-            columns == 1 -> Modifier.heightIn(min = minHeight)
-            standardTileSize -> Modifier.height(minHeight)
-            else -> Modifier.height(IntrinsicSize.Min)
+private data class HealthTileRow(val tiles: List<HealthTile>, val height: Dp)
+
+private val HealthTile.subtitleText: String?
+    get() = subtitle ?: "暂无记录".takeIf { value == null }
+
+@Composable
+private fun rememberTileRows(tiles: List<HealthTile>, columns: Int, width: Dp): List<HealthTileRow> {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 40)
+    val titleStyle = MaterialTheme.typography.labelLarge
+    val valueStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+    val subtitleStyle = MaterialTheme.typography.bodySmall
+    return remember(tiles, columns, width, density, measurer, titleStyle, valueStyle, subtitleStyle) {
+        with(density) {
+            val listWidth = width.roundToPx() - 2 * homeHorizontalPadding.roundToPx()
+            tiles.chunked(columns).map { row ->
+                val tileWidth = (listWidth - tileSpacing.roundToPx() * (row.size - 1)) / row.size
+                val contentWidth = (tileWidth - 2 * cardPadding.roundToPx()).coerceAtLeast(1)
+                val height = row.maxOf { tile ->
+                    tileContentHeight(tile, contentWidth, measurer, titleStyle, valueStyle, subtitleStyle)
+                }
+                HealthTileRow(row, height.toDp())
+            }
         }
+    }
+}
+
+// Match the widths, typography and spacing used by the card.
+private fun Density.tileContentHeight(
+    tile: HealthTile, width: Int, measurer: TextMeasurer,
+    titleStyle: TextStyle, valueStyle: TextStyle, subtitleStyle: TextStyle
+): Int {
+    fun textHeight(text: String, style: TextStyle, maxWidth: Int) =
+        measurer.measure(text, style, constraints = Constraints(maxWidth = maxWidth.coerceAtLeast(1))).size.height
+
+    val icon = tileIconSize.roundToPx()
+    val spacing = cardSpacing.roundToPx()
+    val title = textHeight(tile.metric.title, titleStyle, width - icon - tileTitleSpacing.roundToPx())
+    val value = textHeight(tile.value ?: "—", valueStyle, width)
+    val subtitle = tile.subtitleText
+    val subtitleAndGap = when {
+        subtitle != null -> textHeight(subtitle, subtitleStyle, width) + spacing
+        tile.samples != null -> emptyTileSubtitleHeight.roundToPx() + spacing
+        else -> 0
+    }
+    val chartAndGap = if (tile.samples == null) 0 else sparklineHeight.roundToPx() + spacing
+    val minHeight = if (tile.samples == null) 112.dp else 152.dp
+    return maxOf(minHeight.roundToPx(),
+        2 * cardPadding.roundToPx() + maxOf(icon, title) + spacing + value + subtitleAndGap + chartAndGap)
+}
+
+private fun LazyListScope.tileRows(rows: List<HealthTileRow>, onOpen: (HealthMetric) -> Unit) {
+    items(rows, key = { it.tiles.first().metric.name + "-row" }, contentType = { "tiles" }) { row ->
         Row(
-            Modifier.fillMaxWidth().then(rowHeight),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.fillMaxWidth().height(row.height),
+            horizontalArrangement = Arrangement.spacedBy(tileSpacing)
         ) {
-            for (tile in row) {
+            for (tile in row.tiles) {
                 HomeCard(
                     onClick = { onOpen(tile.metric) },
-                    modifier = Modifier.weight(1f).heightIn(min = minHeight)
-                        .then(if (columns == 1) Modifier else Modifier.fillMaxHeight())
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(tile.icon, contentDescription = null, tint = tile.color, modifier = Modifier.size(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(tileTitleSpacing), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(tile.icon, contentDescription = null, tint = tile.color, modifier = Modifier.size(tileIconSize))
                         Text(tile.metric.title, style = MaterialTheme.typography.labelLarge)
                     }
-                    Text(tile.value ?: "—", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val subtitle = tile.subtitle ?: if (tile.value == null) "暂无记录" else null
+                    Text(tile.value ?: "—", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    val subtitle = tile.subtitleText
                     if (subtitle != null) {
                         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else if (tile.samples != null) {
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(emptyTileSubtitleHeight))
                     }
                     tile.samples?.let { MiniSparkline(it, tile.color) }
                 }
@@ -288,7 +344,7 @@ private fun LazyListScope.tileRows(
 
 @Composable
 private fun MiniSparkline(samples: List<Int>, color: Color) {
-    Spacer(Modifier.fillMaxWidth().height(32.dp).drawWithCache {
+    Spacer(Modifier.fillMaxWidth().height(sparklineHeight).drawWithCache {
         if (samples.isEmpty()) return@drawWithCache onDrawBehind { }
         val inset = 3.dp.toPx()
         val width = (size.width - inset * 2).coerceAtLeast(0f)
