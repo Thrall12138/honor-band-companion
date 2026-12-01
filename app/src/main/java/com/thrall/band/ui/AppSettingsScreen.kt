@@ -62,8 +62,16 @@ private val themeSeeds: List<Pair<String, Int?>> = listOf(
 )
 
 @Composable
-internal fun AppSettingsScreen(appearance: AppAppearance, viewModel: MainViewModel) {
+internal fun AppSettingsScreen(
+    appearance: AppAppearance,
+    viewModel: MainViewModel,
+    onOpenPermissionGuide: () -> Unit = {}
+) {
     val restoring by viewModel.restoringBackup.collectAsState()
+    val permissions = rememberPermissionSnapshot(
+        onBluetoothBecameGranted = viewModel::onBluetoothPermissionGranted,
+        onLocationBecameGranted = viewModel::checkWeatherAfterLocationPermission
+    )
     val json = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         it?.let(viewModel::exportHealthBackupJson)
     }
@@ -92,6 +100,15 @@ internal fun AppSettingsScreen(appearance: AppAppearance, viewModel: MainViewMod
             SettingToggle("预测性返回手势", appearance.predictiveBack) { enabled ->
                 viewModel.updateAppearance { it.copy(predictiveBack = enabled) }
             }
+        }
+        SettingsPanel {
+            SettingsLabel("权限与连接保障")
+            SettingLink(
+                "权限设置与引导",
+                detail = "已开启 ${permissions.grantedCount}/${permissions.totalCount}",
+                subtitle = "蓝牙连接、通知使用权、后台保活与定位权限",
+                onClick = onOpenPermissionGuide
+            )
         }
         SettingsPanel {
             SettingsLabel("备份与恢复")

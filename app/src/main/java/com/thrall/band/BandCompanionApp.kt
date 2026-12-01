@@ -16,6 +16,7 @@ import com.thrall.band.data.BandSyncCoordinator
 import com.thrall.band.data.HealthProfileDatabases
 import com.thrall.band.data.DevicePreferencesStore
 import com.thrall.band.data.AppearanceStore
+import com.thrall.band.data.OnboardingStore
 import com.thrall.band.watchface.MagicWfAssetRenderer
 import com.thrall.band.watchface.WatchFaceAssetStore
 import com.thrall.band.weather.WeatherCoordinator
@@ -31,6 +32,8 @@ class BandCompanionApp : Application() {
     lateinit var preferencesStore: DevicePreferencesStore
         private set
     lateinit var appearanceStore: AppearanceStore
+        private set
+    lateinit var onboardingStore: OnboardingStore
         private set
     lateinit var connectionManager: BandConnectionManager
         private set
@@ -56,6 +59,7 @@ class BandCompanionApp : Application() {
         database = AppDatabase.getInstance(this)
         preferencesStore = DevicePreferencesStore(this)
         appearanceStore = AppearanceStore(this)
+        onboardingStore = OnboardingStore(this)
         connectionManager = BandConnectionManager(this)
         dailyToolsBridge = BandDailyToolsBridge(
             context = this,

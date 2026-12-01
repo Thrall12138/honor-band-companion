@@ -82,10 +82,13 @@ import kotlinx.coroutines.launch
 private data class MainDestination(
     val tab: Int,
     val healthMetric: HealthMetric?,
-    val devicePage: DevicePage?
+    val devicePage: DevicePage?,
+    val showPermissionGuide: Boolean = false
 ) {
     val depth: Int
         get() = when {
+            showPermissionGuide && (tab == 1 || tab == 3) -> 2
+            showPermissionGuide -> 1
             devicePage?.parent() != null -> 2
             devicePage != null || healthMetric != null || tab == 1 || tab == 3 -> 1
             else -> 0
@@ -121,9 +124,10 @@ fun MainScreen(viewModel: MainViewModel) {
         else -> savedDevicePage
     }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
+    var showPermissionGuide by rememberSaveable { mutableStateOf(false) }
     val homeScroll = rememberLazyListState()
     val today = calendar.today
-    val destination = MainDestination(selectedTab, detail, devicePage)
+    val destination = MainDestination(selectedTab, detail, devicePage, showPermissionGuide)
     val layoutDirection = LocalLayoutDirection.current
     val inDrawerDestination = selectedTab == 1 || selectedTab == 3
     val rootTab = if (inDrawerDestination) returnTab else selectedTab
@@ -132,6 +136,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val navigationTransition = updateTransition(route, label = "Page navigation")
     fun navigateUp() {
         when {
+            showPermissionGuide -> showPermissionGuide = false
             inDrawerDestination -> selectedTab = returnTab
             detail != null -> {
                 viewModel.selectHistoryDate(today)
@@ -217,7 +222,13 @@ fun MainScreen(viewModel: MainViewModel) {
             },
             topBar = {
                 CenterAlignedTopAppBar(
-                    title = { Text(detail?.title ?: devicePage?.title ?: titles[selectedTab], fontWeight = FontWeight.SemiBold) },
+                    title = {
+                        Text(
+                            if (showPermissionGuide) "权限与后台引导"
+                            else detail?.title ?: devicePage?.title ?: titles[selectedTab],
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
                     navigationIcon = {
                         if (hasParent) {
                             IconButton(onClick = ::navigateUp) {
@@ -230,7 +241,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         }
                     },
                     actions = {
-                        if (selectedTab == 0) {
+                        if (selectedTab == 0 && !showPermissionGuide) {
                             IconButton(onClick = { showCalendar = true }) {
                                 Icon(Icons.Rounded.CalendarMonth, contentDescription = "按日期查看")
                             }
@@ -308,7 +319,14 @@ fun MainScreen(viewModel: MainViewModel) {
                             .background(MaterialTheme.colorScheme.background)
                     ) {
                         val pageContent: @Composable (MainDestination, Boolean) -> Unit = { page, pageActive ->
-                            when (page.tab) {
+                            if (page.showPermissionGuide) {
+                                PermissionGuideScreen(
+                                    isFirstRun = false,
+                                    onBluetoothGranted = viewModel::onBluetoothPermissionGranted,
+                                    onLocationGranted = viewModel::checkWeatherAfterLocationPermission,
+                                    onFinish = { showPermissionGuide = false }
+                                )
+                            } else when (page.tab) {
                                 0 -> Column(Modifier.fillMaxSize()) {
                                     val metric = page.healthMetric
                                     val selectedDate by viewModel.selectedHistoryDate.collectAsState()
@@ -393,9 +411,14 @@ fun MainScreen(viewModel: MainViewModel) {
                                     metadata = metadata,
                                     isSyncing = isSyncing,
                                     viewModel = viewModel,
-                                    active = pageActive
+                                    active = pageActive,
+                                    onOpenPermissionGuide = { showPermissionGuide = true }
                                 )
-                                3 -> AppSettingsScreen(appearance, viewModel)
+                                3 -> AppSettingsScreen(
+                                    appearance = appearance,
+                                    viewModel = viewModel,
+                                    onOpenPermissionGuide = { showPermissionGuide = true }
+                                )
                             }
                         }
                         if (visibleDestination == bottomTabHost) {

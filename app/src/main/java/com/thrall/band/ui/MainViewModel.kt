@@ -6,6 +6,7 @@ import android.text.format.DateFormat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.thrall.band.BandCompanionApp
+import com.thrall.band.ble.BandConnectReason
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.normalizeBandAddressOrNull
 import com.thrall.band.ble.protocol.AlarmListRead
@@ -65,10 +66,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uploadProgress: StateFlow<UploadProgress> = repository.uploadProgress
     val isFindPhoneRinging: StateFlow<Boolean> = repository.isFindPhoneRinging
     val appearance = app.appearanceStore.state
+    val onboardingCompleted: StateFlow<Boolean> = app.onboardingStore.completed
     private val _restoringBackup = MutableStateFlow(false)
     val restoringBackup = _restoringBackup.asStateFlow()
 
     fun updateAppearance(transform: (AppAppearance) -> AppAppearance) = app.appearanceStore.update(transform)
+
+    fun completeOnboarding() = app.onboardingStore.markCompleted()
+
+    fun onBluetoothPermissionGranted() {
+        app.connectionManager.connectFrom(BandConnectReason.PERMISSION_GRANTED)
+        viewModelScope.launch { app.connectionManager.refreshPairedBands() }
+    }
 
     private val _selectedHistoryDate = MutableStateFlow(phoneCalendar.value.today)
     val selectedHistoryDate: StateFlow<LocalDate> = _selectedHistoryDate.asStateFlow()

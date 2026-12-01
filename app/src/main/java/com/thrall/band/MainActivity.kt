@@ -9,11 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import com.thrall.band.data.readPermissionSnapshot
 import com.thrall.band.ui.MainScreen
 import com.thrall.band.ui.MainViewModel
+import com.thrall.band.ui.PermissionGuideScreen
 import com.thrall.band.ui.theme.HonorBandTheme
 import com.thrall.band.ble.BandConnectReason
 
@@ -31,13 +34,35 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        ensureBluetoothPermission()
+        val app = application as BandCompanionApp
+        val initialPermissions = readPermissionSnapshot(this)
+        if (!app.onboardingStore.isCompleted() && initialPermissions.allGranted) {
+            app.onboardingStore.markCompleted()
+        }
+        if (app.onboardingStore.isCompleted()) {
+            ensureBluetoothPermission()
+        }
         handleAutoSyncIntent(intent)
 
         setContent {
             val appearance by viewModel.appearance.collectAsState()
+            val onboardingCompleted by viewModel.onboardingCompleted.collectAsState()
             HonorBandTheme(appearance) {
-                MainScreen(viewModel = viewModel)
+                AnimatedContent(
+                    targetState = onboardingCompleted,
+                    label = "App onboarding"
+                ) { completed ->
+                    if (!completed) {
+                        PermissionGuideScreen(
+                            isFirstRun = true,
+                            onBluetoothGranted = viewModel::onBluetoothPermissionGranted,
+                            onLocationGranted = viewModel::checkWeatherAfterLocationPermission,
+                            onFinish = viewModel::completeOnboarding
+                        )
+                    } else {
+                        MainScreen(viewModel = viewModel)
+                    }
+                }
             }
         }
     }

@@ -61,7 +61,8 @@ internal fun DeviceSettingsTab(
     metadata: DeviceMetadataUiState,
     isSyncing: Boolean,
     viewModel: MainViewModel,
-    active: Boolean
+    active: Boolean,
+    onOpenPermissionGuide: () -> Unit = {}
 ) {
     key(page) {
         LaunchedEffect(active) {
@@ -89,7 +90,8 @@ internal fun DeviceSettingsTab(
                     val address by viewModel.targetBandAddress.collectAsState()
                     DeviceConnectionCard(
                         connectionState, metadata, isSyncing, paired, address,
-                        viewModel::syncNow, viewModel::connectBand, viewModel::selectTargetBand
+                        viewModel::syncNow, viewModel::connectBand, viewModel::selectTargetBand,
+                        onOpenPermissionGuide
                     )
                     DeviceMenuList { destination ->
                         if (destination == DevicePage.WEATHER) viewModel.enterWeatherPage()
@@ -162,7 +164,8 @@ private fun DeviceConnectionCard(
     targetAddress: String?,
     onSync: () -> Unit,
     onConnect: () -> Unit,
-    onSelect: (String) -> Unit
+    onSelect: (String) -> Unit,
+    onOpenPermissionGuide: () -> Unit
 ) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     val normalizedTarget = normalizeBandAddressOrNull(targetAddress)
@@ -191,12 +194,23 @@ private fun DeviceConnectionCard(
                     )
                 }
                 FilledTonalButton(
-                    onClick = if (state == ConnectionState.READY) onSync else onConnect,
+                    onClick = when (state) {
+                        ConnectionState.READY -> onSync
+                        ConnectionState.PERMISSION_REQUIRED -> onOpenPermissionGuide
+                        else -> onConnect
+                    },
                     enabled = !isSyncing
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isSyncing) "同步中" else if (state == ConnectionState.READY) "同步" else "连接")
+                    Text(
+                        when {
+                            isSyncing -> "同步中"
+                            state == ConnectionState.READY -> "同步"
+                            state == ConnectionState.PERMISSION_REQUIRED -> "去授权"
+                            else -> "连接"
+                        }
+                    )
                 }
             }
             if (paired.isNotEmpty() && (paired.size > 1 || paired.none { normalizeBandAddress(it.address) == normalizedTarget })) {
