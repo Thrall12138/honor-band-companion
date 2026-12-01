@@ -4,18 +4,15 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -93,6 +91,8 @@ private data class MainDestination(
         }
 }
 
+private val bottomTabDestinations = listOf(MainDestination(0, null, null), MainDestination(2, null, null))
+
 private data class HealthPageReading(val day: HealthDay, val period: HealthPeriod)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
@@ -131,9 +131,10 @@ fun MainScreen(viewModel: MainViewModel) {
         else -> savedDevicePage
     }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
-    val homeScroll = rememberScrollState()
+    val homeScroll = rememberLazyListState()
     val today = calendar.today
     val destination = MainDestination(selectedTab, detail, devicePage)
+    val navigationTransition = updateTransition(destination, label = "Page navigation")
     val layoutDirection = LocalLayoutDirection.current
     val inDrawerDestination = selectedTab == 1 || selectedTab == 3
     val hasParent = destination.depth > 0
@@ -170,7 +171,7 @@ fun MainScreen(viewModel: MainViewModel) {
             backProgress = 0f
         }
     }
-    LaunchedEffect(selectedDate) { homeScroll.scrollTo(0) }
+    LaunchedEffect(selectedDate) { homeScroll.scrollToItem(0) }
     LaunchedEffect(detail, selectedDate, connectionState) {
         if (detail == HealthMetric.SLEEP) viewModel.refreshSleepForToday(selectedDate)
     }
@@ -224,15 +225,7 @@ fun MainScreen(viewModel: MainViewModel) {
             },
             topBar = {
                 CenterAlignedTopAppBar(
-                    title = {
-                        Crossfade(
-                            targetState = detail?.title ?: devicePage?.title ?: titles[selectedTab],
-                            animationSpec = tween(150),
-                            label = "Page title"
-                        ) { title ->
-                            Text(title, fontWeight = FontWeight.SemiBold)
-                        }
-                    },
+                    title = { Text(detail?.title ?: devicePage?.title ?: titles[selectedTab], fontWeight = FontWeight.SemiBold) },
                     navigationIcon = {
                         if (hasParent) {
                             IconButton(onClick = ::navigateUp) {
@@ -255,27 +248,19 @@ fun MainScreen(viewModel: MainViewModel) {
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                AnimatedVisibility(
-                    visible = !hasParent,
-                    enter = expandVertically(tween(220), expandFrom = Alignment.Bottom) + fadeIn(tween(170)),
-                    exit = shrinkVertically(tween(220), shrinkTowards = Alignment.Bottom) + fadeOut(tween(120))
-                ) {
-                    NavigationBar {
-                        NavigationBarItem(
-                            selected = selectedTab == 0,
-                            enabled = !hasParent,
-                            onClick = { selectedTab = 0 },
-                            icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
-                            label = { Text("首页") }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 2,
-                            enabled = !hasParent,
-                            onClick = { selectedTab = 2 },
-                            icon = { Icon(Icons.Rounded.Bluetooth, contentDescription = null) },
-                            label = { Text("设备") }
-                        )
-                    }
+                if (!hasParent) NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                        label = { Text("首页") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Rounded.Bluetooth, contentDescription = null) },
+                        label = { Text("设备") }
+                    )
                 }
             }
         ) { innerPadding ->
@@ -300,119 +285,164 @@ fun MainScreen(viewModel: MainViewModel) {
                         }
                     }
                 }
-                AnimatedContent(
-                    targetState = destination,
+                navigationTransition.AnimatedContent(
                     modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                    contentKey = { if (it.depth == 0) "bottomTabs" else it },
                     transitionSpec = {
-                        val switchesBottomTabs = initialState.depth == 0 && targetState.depth == 0
-                        val forward = if (switchesBottomTabs) {
-                            targetState.tab > initialState.tab
-                        } else {
-                            targetState.depth > initialState.depth ||
-                                targetState.depth == initialState.depth && targetState.tab >= initialState.tab
-                        }
-                        val direction = if (forward == (layoutDirection == LayoutDirection.Ltr)) 1 else -1
-                        val duration = if (switchesBottomTabs) 220 else 260
-                        val enterDistance = if (switchesBottomTabs) 5 else 9
-                        val exitDistance = if (switchesBottomTabs) 5 else 15
-                        val enter = slideInHorizontally(tween(duration, easing = FastOutSlowInEasing)) {
-                            direction * it / enterDistance
-                        } + fadeIn(tween(duration - 40, delayMillis = 30))
-                        val exit = slideOutHorizontally(tween(duration, easing = FastOutSlowInEasing)) {
-                            -direction * it / exitDistance
-                        } + fadeOut(tween(duration - 30))
-                        (enter togetherWith exit).using(null)
-                    },
-                    label = "Page transition"
+                        (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).using(null)
+                    }
                 ) { visibleDestination ->
-                    val active = visibleDestination == destination
-                    val pageModifier = if (active) Modifier else Modifier
-                        .clearAndSetSemantics { invisibleToUser() }
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    val from = navigationTransition.segment.initialState
+                    val to = navigationTransition.segment.targetState
+                    val forward = when {
+                        to.depth != from.depth -> to.depth > from.depth
+                        else -> to.tab >= from.tab
+                    }
+                    val direction = if (forward == (layoutDirection == LayoutDirection.Ltr)) 1f else -1f
+                    val duration = if (from.depth == 0 && to.depth == 0) 220 else 260
+                    val pageOffset by transition.animateFloat(
+                        transitionSpec = { tween(duration) },
+                        label = "Horizontal page offset"
+                    ) { state ->
+                        when (state) {
+                            EnterExitState.PreEnter -> direction
+                            EnterExitState.Visible -> 0f
+                            EnterExitState.PostExit -> -direction
+                        }
+                    }
+                    val active = if (visibleDestination.depth == 0) destination.depth == 0 else visibleDestination == destination
+                    Box(
+                        Modifier.fillMaxSize()
+                            .pageInput(active)
+                            .graphicsLayer { translationX = pageOffset * size.width }
+                            .background(MaterialTheme.colorScheme.background)
+                    ) {
+                        val pageContent: @Composable (MainDestination, Boolean) -> Unit = { page, pageActive ->
+                            when (page.tab) {
+                                0 -> Column(Modifier.fillMaxSize()) {
+                                    val metric = page.healthMetric
+                                    // Keep the leaving detail on its last date while Home resets to today.
+                                    var lastReading by remember { mutableStateOf(HealthPageReading(currentDay, detailPeriod)) }
+                                    val visibleReading = HealthPageReading(currentDay, detailPeriod)
+                                    val reading = if (metric == null || pageActive) visibleReading else lastReading
+                                    SideEffect { if (pageActive) lastReading = reading }
+                                    val pageDate = reading.day.date
+                                    val pagePeriod = reading.period
+                                    if (metric != null) {
+                                        HealthPeriodControls(pagePeriod, pageDate, today, metric != HealthMetric.BODY_ENERGY,
+                                            { detailPeriod = it },
+                                            viewModel::selectHistoryDate)
+                                    } else {
+                                        HealthDayControls(pageDate, today, viewModel::shiftHistoryDay)
+                                    }
+                                    if (metric == null) {
+                                        PullToRefreshBox(isRefreshing = isSyncing, onRefresh = viewModel::syncNow) {
+                                            HomeTab(reading.day, metadata, calendar.zone, homeScroll) {
+                                                detailPeriod = HealthPeriod.DAY
+                                                savedDetail = it
+                                            }
+                                        }
+                                    } else {
+                                        val periodValues = if (pagePeriod != HealthPeriod.DAY) {
+                                            val periodWindow = pagePeriod.window(pageDate)
+                                            key(metric, periodWindow, calendar.zone) {
+                                                val periods = remember(metric, periodWindow, calendar.zone) {
+                                                    viewModel.observeHealthPeriod(metric, periodWindow, calendar.zone)
+                                                }
+                                                val values by periods.collectAsState(initial = emptyMap())
+                                                values
+                                            }
+                                        } else emptyMap()
+                                        HealthDetailScreen(
+                                            metric, reading.day, metadata, selectedWorkoutId, selectedWorkoutPoints, selectedWorkoutPaces,
+                                            selectedWorkoutRecovery, calendar.zone, pagePeriod, periodValues,
+                                            onOpenDay = {
+                                                viewModel.selectHistoryDate(it)
+                                                detailPeriod = HealthPeriod.DAY
+                                            },
+                                            viewModel::selectWorkout, viewModel::refreshSelectedWorkoutDetail
+                                        )
+                                    }
                                 }
+                                1 -> WatchFaceStudioTab(
+                                    metadata = metadata,
+                                    state = watchFaceStudioState,
+                                    installedWatchFaces = installedWatchFaces,
+                                    magicWfSlots = magicWfSlots,
+                                    watchFaceProjects = watchFaceProjects,
+                                    uploadProgress = uploadProgress,
+                                    isDeployingWatchFace = isDeployingWatchFace,
+                                    onRefreshWatchFaces = viewModel::refreshWatchFaces,
+                                    onApplyWatchFace = viewModel::applyWatchFace,
+                                    onDeleteWatchFace = viewModel::deleteWatchFace,
+                                    onDeleteMagicWfSlot = viewModel::deleteMagicWfSlot,
+                                    onSaveWatchFaceProject = viewModel::saveWatchFaceProject,
+                                    onDeleteWatchFaceProject = viewModel::deleteWatchFaceProject,
+                                    onDeployWatchFaceProject = viewModel::deployWatchFaceProject,
+                                    onImportBackground = viewModel::importWatchFaceBackground,
+                                    onImportForeground = viewModel::importWatchFaceForeground,
+                                    onImportFont = viewModel::importWatchFaceFont
+                                )
+                                2 -> DeviceSettingsTab(
+                                    page = page.devicePage,
+                                    onNavigate = { savedDevicePage = it },
+                                    connectionState = connectionState,
+                                    metadata = metadata,
+                                    isSyncing = isSyncing,
+                                    viewModel = viewModel,
+                                    active = pageActive
+                                )
+                                3 -> AppSettingsScreen(appearance, viewModel)
                             }
                         }
-                    Box(pageModifier.fillMaxSize()) {
-                        when (visibleDestination.tab) {
-                            0 -> Column(Modifier.fillMaxSize()) {
-                                val metric = visibleDestination.healthMetric
-                                // Keep the leaving detail on its last date while Home resets to today.
-                                var lastReading by remember { mutableStateOf(HealthPageReading(currentDay, detailPeriod)) }
-                                val reading = if (active) HealthPageReading(currentDay, detailPeriod) else lastReading
-                                SideEffect { if (active) lastReading = reading }
-                                val pageDate = reading.day.date
-                                val pagePeriod = reading.period
-                                if (metric != null) {
-                                    HealthPeriodControls(pagePeriod, pageDate, today, metric != HealthMetric.BODY_ENERGY,
-                                        { detailPeriod = it },
-                                        viewModel::selectHistoryDate)
-                                } else {
-                                    HealthDayControls(pageDate, today, viewModel::shiftHistoryDay)
-                                }
-                                if (metric == null) {
-                                    PullToRefreshBox(isRefreshing = isSyncing, onRefresh = viewModel::syncNow) {
-                                        HomeTab(reading.day, metadata, calendar.zone, homeScroll) {
-                                            detailPeriod = HealthPeriod.DAY
-                                            savedDetail = it
-                                        }
-                                    }
-                                } else {
-                                    val periodValues = if (pagePeriod != HealthPeriod.DAY) {
-                                        val periodWindow = pagePeriod.window(pageDate)
-                                        key(metric, periodWindow, calendar.zone) {
-                                            val periods = remember(metric, periodWindow, calendar.zone) {
-                                                viewModel.observeHealthPeriod(metric, periodWindow, calendar.zone)
-                                            }
-                                            val values by periods.collectAsState(initial = emptyMap())
-                                            values
-                                        }
-                                    } else emptyMap()
-                                    HealthDetailScreen(
-                                        metric, reading.day, metadata, selectedWorkoutId, selectedWorkoutPoints, selectedWorkoutPaces,
-                                        selectedWorkoutRecovery, calendar.zone, pagePeriod, periodValues,
-                                        onOpenDay = {
-                                            viewModel.selectHistoryDate(it)
-                                            detailPeriod = HealthPeriod.DAY
-                                        },
-                                        viewModel::selectWorkout, viewModel::refreshSelectedWorkoutDetail
-                                    )
-                                }
-                            }
-                            1 -> WatchFaceStudioTab(
-                                metadata = metadata,
-                                state = watchFaceStudioState,
-                                installedWatchFaces = installedWatchFaces,
-                                magicWfSlots = magicWfSlots,
-                                watchFaceProjects = watchFaceProjects,
-                                uploadProgress = uploadProgress,
-                                isDeployingWatchFace = isDeployingWatchFace,
-                                onRefreshWatchFaces = viewModel::refreshWatchFaces,
-                                onApplyWatchFace = viewModel::applyWatchFace,
-                                onDeleteWatchFace = viewModel::deleteWatchFace,
-                                onDeleteMagicWfSlot = viewModel::deleteMagicWfSlot,
-                                onSaveWatchFaceProject = viewModel::saveWatchFaceProject,
-                                onDeleteWatchFaceProject = viewModel::deleteWatchFaceProject,
-                                onDeployWatchFaceProject = viewModel::deployWatchFaceProject,
-                                onImportBackground = viewModel::importWatchFaceBackground,
-                                onImportForeground = viewModel::importWatchFaceForeground,
-                                onImportFont = viewModel::importWatchFaceFont
-                            )
-                            2 -> DeviceSettingsTab(
-                                page = visibleDestination.devicePage,
-                                onNavigate = { savedDevicePage = it },
-                                connectionState = connectionState,
-                                metadata = metadata,
-                                isSyncing = isSyncing,
-                                viewModel = viewModel
-                            )
-                            3 -> AppSettingsScreen(appearance, viewModel)
+                        if (visibleDestination.depth == 0) {
+                            BottomTabPages(visibleDestination, active, pageContent)
+                        } else {
+                            pageContent(visibleDestination, active)
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun BottomTabPages(
+    destination: MainDestination,
+    active: Boolean,
+    content: @Composable (MainDestination, Boolean) -> Unit
+) {
+    val selectedPage = bottomTabDestinations.indexOf(destination)
+    val position by animateFloatAsState(selectedPage.toFloat(), tween(220), label = "Bottom tab position")
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        bottomTabDestinations.forEachIndexed { index, page ->
+            val pageActive = active && index == selectedPage
+            Box(
+                Modifier.fillMaxSize()
+                    .pageInput(pageActive)
+                    .graphicsLayer {
+                        val offset = index - position
+                        translationX = offset * size.width * direction
+                        alpha = if (offset > -1f && offset < 1f) 1f else 0f
+                    }
+            ) {
+                content(page, pageActive)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+private fun Modifier.pageInput(active: Boolean): Modifier {
+    if (active) return this
+    return clearAndSetSemantics { invisibleToUser() }
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+        }
 }

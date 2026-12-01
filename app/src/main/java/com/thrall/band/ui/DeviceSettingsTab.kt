@@ -58,12 +58,20 @@ internal fun DeviceSettingsTab(
     connectionState: ConnectionState,
     metadata: DeviceMetadataUiState,
     isSyncing: Boolean,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    active: Boolean
 ) {
     key(page) {
-        if (page in setOf(DevicePage.HEALTH, DevicePage.OXYGEN, DevicePage.HEART, DevicePage.SETTINGS, DevicePage.APPS)) {
-            LaunchedEffect(connectionState) {
-                if (connectionState == ConnectionState.READY) viewModel.refreshHardwareSwitches()
+        LaunchedEffect(active) {
+            if (active && (page == null || page == DevicePage.MORE)) viewModel.refreshPairedBands()
+        }
+        LaunchedEffect(active, connectionState) {
+            if (active && connectionState == ConnectionState.READY) {
+                when (page) {
+                    DevicePage.HEALTH, DevicePage.OXYGEN, DevicePage.HEART, DevicePage.SETTINGS, DevicePage.APPS ->
+                        viewModel.refreshHardwareSwitches()
+                    else -> Unit
+                }
             }
         }
         Column(
@@ -75,7 +83,6 @@ internal fun DeviceSettingsTab(
                 null, DevicePage.MORE -> {
                     val paired by viewModel.pairedBands.collectAsState()
                     val address by viewModel.targetBandAddress.collectAsState()
-                    LaunchedEffect(Unit) { viewModel.refreshPairedBands() }
                     DeviceConnectionCard(
                         connectionState, metadata, isSyncing, paired, address,
                         viewModel::syncNow, viewModel::connectBand, viewModel::selectTargetBand

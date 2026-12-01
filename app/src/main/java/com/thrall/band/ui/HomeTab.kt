@@ -1,7 +1,6 @@
 package com.thrall.band.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
@@ -104,7 +107,7 @@ internal fun HomeTab(
     day: HealthDay,
     metadata: DeviceMetadataUiState,
     zone: ZoneId,
-    scrollState: ScrollState,
+    scrollState: LazyListState,
     onOpenDetail: (HealthMetric) -> Unit
 ) {
     val heart = remember(day.minutes) { day.recentReadings("DYNAMIC_HEART_RATE", 30..220) }
@@ -149,18 +152,22 @@ internal fun HomeTab(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (fontScale > 1.4f || maxWidth < 330.dp) 1 else 2
         val ringSize = if (columns == 1) 98.dp else 134.dp
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 8.dp),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = scrollState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            HomeCard {
-                Text("活动", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                ActivityRingsSummary(day, metadata, exercise, ringSize)
+            item(key = "activity") {
+                HomeCard {
+                    Text("活动", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    ActivityRingsSummary(day, metadata, exercise, ringSize)
+                }
             }
-            TileRows(vitals, columns, onOpenDetail)
-            HrvHomeCard(day) { onOpenDetail(HealthMetric.HRV) }
-            SleepHomeCard(day) { onOpenDetail(HealthMetric.SLEEP) }
-            TileRows(metrics, columns, onOpenDetail)
+            tileRows(vitals, columns, onOpenDetail)
+            item(key = "hrv") { HrvHomeCard(day) { onOpenDetail(HealthMetric.HRV) } }
+            item(key = "sleep") { SleepHomeCard(day) { onOpenDetail(HealthMetric.SLEEP) } }
+            tileRows(metrics, columns, onOpenDetail)
         }
     }
 }
@@ -231,9 +238,8 @@ private fun HomeCard(
     else Card(onClick, cardModifier, shape = shape, colors = colors, content = body)
 }
 
-@Composable
-private fun TileRows(tiles: List<HealthTile>, columns: Int, onOpen: (HealthMetric) -> Unit) {
-    for (row in tiles.chunked(columns)) {
+private fun LazyListScope.tileRows(tiles: List<HealthTile>, columns: Int, onOpen: (HealthMetric) -> Unit) {
+    items(tiles.chunked(columns), key = { it.first().metric.name + "-row" }) { row ->
         Row(
             Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
