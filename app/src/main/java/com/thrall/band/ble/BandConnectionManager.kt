@@ -171,8 +171,9 @@ class BandConnectionManager(private val context: Context) : BandTransport {
         }
     }
 
-    fun refreshPairedBands() {
-        scope.launch { _pairedBands.value = readPairedDevices()?.keys.orEmpty().toList() }
+    suspend fun refreshPairedBands() {
+        val bands = withContext(Dispatchers.IO) { readPairedDevices()?.keys.orEmpty().toList() }
+        _pairedBands.value = if (hasPermission()) bands else emptyList()
     }
 
     internal suspend fun selectBand(address: String): Boolean = withContext(Dispatchers.Main.immediate) {

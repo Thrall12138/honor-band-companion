@@ -165,7 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshPairedBands() = app.connectionManager.refreshPairedBands()
+    suspend fun refreshPairedBands() = app.connectionManager.refreshPairedBands()
 
     fun selectTargetBand(address: String) {
         viewModelScope.launch {

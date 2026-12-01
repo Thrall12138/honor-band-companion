@@ -92,6 +92,7 @@ private data class MainDestination(
 }
 
 private val bottomTabDestinations = listOf(MainDestination(0, null, null), MainDestination(2, null, null))
+private val bottomTabHost = MainDestination(-1, null, null)
 
 private data class HealthPageReading(val day: HealthDay, val period: HealthPeriod)
 
@@ -102,21 +103,9 @@ fun MainScreen(viewModel: MainViewModel) {
     val connectionState by viewModel.connectionState.collectAsState()
     val metadata by viewModel.metadataState.collectAsState()
     val isFindPhoneRinging by viewModel.isFindPhoneRinging.collectAsState()
-    val selectedDate by viewModel.selectedHistoryDate.collectAsState()
-    val day by viewModel.selectedDay.collectAsState()
-    val currentDay = day.takeIf { it.date == selectedDate } ?: HealthDay(selectedDate)
-    val selectedWorkoutId by viewModel.selectedWorkoutId.collectAsState()
-    val selectedWorkoutPoints by viewModel.selectedWorkoutPoints.collectAsState()
-    val selectedWorkoutPaces by viewModel.selectedWorkoutPaces.collectAsState()
-    val selectedWorkoutRecovery by viewModel.selectedWorkoutRecovery.collectAsState()
     val calendar by viewModel.phoneCalendar.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val actionMessage by viewModel.actionMessage.collectAsState()
-    val installedWatchFaces by viewModel.installedWatchFaces.collectAsState()
-    val magicWfSlots by viewModel.magicWfSlots.collectAsState()
-    val watchFaceProjects by viewModel.watchFaceProjects.collectAsState()
-    val uploadProgress by viewModel.uploadProgress.collectAsState()
-    val isDeployingWatchFace by viewModel.isDeployingWatchFace.collectAsState()
     val watchFaceStudioState = rememberWatchFaceStudioState(metadata)
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -134,10 +123,12 @@ fun MainScreen(viewModel: MainViewModel) {
     val homeScroll = rememberLazyListState()
     val today = calendar.today
     val destination = MainDestination(selectedTab, detail, devicePage)
-    val navigationTransition = updateTransition(destination, label = "Page navigation")
     val layoutDirection = LocalLayoutDirection.current
     val inDrawerDestination = selectedTab == 1 || selectedTab == 3
+    val rootTab = if (inDrawerDestination) returnTab else selectedTab
     val hasParent = destination.depth > 0
+    val route = if (hasParent) destination else bottomTabHost
+    val navigationTransition = updateTransition(route, label = "Page navigation")
     fun navigateUp() {
         when {
             inDrawerDestination -> selectedTab = returnTab
@@ -171,11 +162,11 @@ fun MainScreen(viewModel: MainViewModel) {
             backProgress = 0f
         }
     }
-    LaunchedEffect(selectedDate) { homeScroll.scrollToItem(0) }
-    LaunchedEffect(detail, selectedDate, connectionState) {
-        if (detail == HealthMetric.SLEEP) viewModel.refreshSleepForToday(selectedDate)
+    LaunchedEffect(homeScroll) {
+        viewModel.selectedHistoryDate.collect { homeScroll.requestScrollToItem(0) }
     }
     if (showCalendar) {
+        val selectedDate by viewModel.selectedHistoryDate.collectAsState()
         val observeDates = remember(detail, calendar.zone) {
             { window: HealthPeriodWindow -> viewModel.observeCalendarDates(detail, window, calendar.zone) }
         }
@@ -287,7 +278,6 @@ fun MainScreen(viewModel: MainViewModel) {
                 }
                 navigationTransition.AnimatedContent(
                     modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
-                    contentKey = { if (it.depth == 0) "bottomTabs" else it },
                     transitionSpec = {
                         (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).using(null)
                     }
@@ -299,9 +289,8 @@ fun MainScreen(viewModel: MainViewModel) {
                         else -> to.tab >= from.tab
                     }
                     val direction = if (forward == (layoutDirection == LayoutDirection.Ltr)) 1f else -1f
-                    val duration = if (from.depth == 0 && to.depth == 0) 220 else 260
                     val pageOffset by transition.animateFloat(
-                        transitionSpec = { tween(duration) },
+                        transitionSpec = { tween(260) },
                         label = "Horizontal page offset"
                     ) { state ->
                         when (state) {
@@ -310,17 +299,20 @@ fun MainScreen(viewModel: MainViewModel) {
                             EnterExitState.PostExit -> -direction
                         }
                     }
-                    val active = if (visibleDestination.depth == 0) destination.depth == 0 else visibleDestination == destination
+                    val active = visibleDestination == route
                     Box(
                         Modifier.fillMaxSize()
-                            .pageInput(active)
                             .graphicsLayer { translationX = pageOffset * size.width }
+                            .pageInput(active)
                             .background(MaterialTheme.colorScheme.background)
                     ) {
                         val pageContent: @Composable (MainDestination, Boolean) -> Unit = { page, pageActive ->
                             when (page.tab) {
                                 0 -> Column(Modifier.fillMaxSize()) {
                                     val metric = page.healthMetric
+                                    val selectedDate by viewModel.selectedHistoryDate.collectAsState()
+                                    val day by viewModel.selectedDay.collectAsState()
+                                    val currentDay = day.takeIf { it.date == selectedDate } ?: HealthDay(selectedDate)
                                     // Keep the leaving detail on its last date while Home resets to today.
                                     var lastReading by remember { mutableStateOf(HealthPageReading(currentDay, detailPeriod)) }
                                     val visibleReading = HealthPageReading(currentDay, detailPeriod)
@@ -343,6 +335,16 @@ fun MainScreen(viewModel: MainViewModel) {
                                             }
                                         }
                                     } else {
+                                        LaunchedEffect(metric, pageActive, pageDate, connectionState) {
+                                            if (pageActive && metric == HealthMetric.SLEEP) {
+                                                viewModel.refreshSleepForToday(pageDate)
+                                            }
+                                        }
+                                        val isWorkout = metric == HealthMetric.WORKOUT
+                                        val workoutId = if (isWorkout) viewModel.selectedWorkoutId.collectAsState().value else null
+                                        val workoutPoints = if (isWorkout) viewModel.selectedWorkoutPoints.collectAsState().value else emptyList()
+                                        val workoutPaces = if (isWorkout) viewModel.selectedWorkoutPaces.collectAsState().value else emptyList()
+                                        val workoutRecovery = if (isWorkout) viewModel.selectedWorkoutRecovery.collectAsState().value else null
                                         val periodValues = if (pagePeriod != HealthPeriod.DAY) {
                                             val periodWindow = pagePeriod.window(pageDate)
                                             key(metric, periodWindow, calendar.zone) {
@@ -354,8 +356,8 @@ fun MainScreen(viewModel: MainViewModel) {
                                             }
                                         } else emptyMap()
                                         HealthDetailScreen(
-                                            metric, reading.day, metadata, selectedWorkoutId, selectedWorkoutPoints, selectedWorkoutPaces,
-                                            selectedWorkoutRecovery, calendar.zone, pagePeriod, periodValues,
+                                            metric, reading.day, metadata, workoutId, workoutPoints, workoutPaces,
+                                            workoutRecovery, calendar.zone, pagePeriod, periodValues,
                                             onOpenDay = {
                                                 viewModel.selectHistoryDate(it)
                                                 detailPeriod = HealthPeriod.DAY
@@ -367,11 +369,11 @@ fun MainScreen(viewModel: MainViewModel) {
                                 1 -> WatchFaceStudioTab(
                                     metadata = metadata,
                                     state = watchFaceStudioState,
-                                    installedWatchFaces = installedWatchFaces,
-                                    magicWfSlots = magicWfSlots,
-                                    watchFaceProjects = watchFaceProjects,
-                                    uploadProgress = uploadProgress,
-                                    isDeployingWatchFace = isDeployingWatchFace,
+                                    installedWatchFaces = viewModel.installedWatchFaces.collectAsState().value,
+                                    magicWfSlots = viewModel.magicWfSlots.collectAsState().value,
+                                    watchFaceProjects = viewModel.watchFaceProjects.collectAsState().value,
+                                    uploadProgress = viewModel.uploadProgress.collectAsState().value,
+                                    isDeployingWatchFace = viewModel.isDeployingWatchFace.collectAsState().value,
                                     onRefreshWatchFaces = viewModel::refreshWatchFaces,
                                     onApplyWatchFace = viewModel::applyWatchFace,
                                     onDeleteWatchFace = viewModel::deleteWatchFace,
@@ -395,8 +397,8 @@ fun MainScreen(viewModel: MainViewModel) {
                                 3 -> AppSettingsScreen(appearance, viewModel)
                             }
                         }
-                        if (visibleDestination.depth == 0) {
-                            BottomTabPages(visibleDestination, active, pageContent)
+                        if (visibleDestination == bottomTabHost) {
+                            BottomTabPages(rootTab, active, pageContent)
                         } else {
                             pageContent(visibleDestination, active)
                         }
@@ -409,11 +411,11 @@ fun MainScreen(viewModel: MainViewModel) {
 
 @Composable
 private fun BottomTabPages(
-    destination: MainDestination,
+    selectedTab: Int,
     active: Boolean,
     content: @Composable (MainDestination, Boolean) -> Unit
 ) {
-    val selectedPage = bottomTabDestinations.indexOf(destination)
+    val selectedPage = bottomTabDestinations.indexOfFirst { it.tab == selectedTab }
     val position by animateFloatAsState(selectedPage.toFloat(), tween(220), label = "Bottom tab position")
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     Box(Modifier.fillMaxSize().clipToBounds()) {
@@ -421,12 +423,12 @@ private fun BottomTabPages(
             val pageActive = active && index == selectedPage
             Box(
                 Modifier.fillMaxSize()
-                    .pageInput(pageActive)
                     .graphicsLayer {
                         val offset = index - position
                         translationX = offset * size.width * direction
                         alpha = if (offset > -1f && offset < 1f) 1f else 0f
                     }
+                    .pageInput(pageActive)
             ) {
                 content(page, pageActive)
             }

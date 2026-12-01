@@ -112,7 +112,9 @@ internal fun HomeTab(
 ) {
     val heart = remember(day.minutes) { day.recentReadings("DYNAMIC_HEART_RATE", 30..220) }
     val oxygen = remember(day.minutes) { day.recentReadings("BLOOD_OXYGEN", 70..100) }
-    val stress = remember(day.minutes) { day.recentReadings(STRESS_METRIC_CODE, 1..100) }
+    val stress = remember(day.minutes) {
+        day.minutes.lastOrNull { it.metricCode == STRESS_METRIC_CODE && it.valueInt in 1..100 }?.valueInt
+    }
     val energy = remember(day.minutes) {
         day.minutes.lastOrNull { it.metricCode == BODY_ENERGY_METRIC && it.valueInt in 0..100 }?.valueInt
     }
@@ -141,8 +143,8 @@ internal fun HomeTab(
             "目标 ${metadata.activeMinutesGoal} 分钟", Icons.Rounded.Timer, HealthOrange),
         HealthTile(HealthMetric.ACTIVE_HOURS, activeHours?.let { "$it 小时" },
             activeHours?.let { "按分钟步数估算" }, Icons.Rounded.Schedule, HealthTeal),
-        HealthTile(HealthMetric.STRESS, stress.lastOrNull()?.let { "$it 分" },
-            stress.lastOrNull()?.let { "最近一次" }, Icons.Rounded.SelfImprovement, HealthTeal),
+        HealthTile(HealthMetric.STRESS, stress?.let { "$it 分" },
+            stress?.let { "最近一次" }, Icons.Rounded.SelfImprovement, HealthTeal),
         HealthTile(HealthMetric.BODY_ENERGY, energy?.let { "$it 分" },
             null, Icons.Rounded.Bolt, HealthTeal),
         HealthTile(HealthMetric.WORKOUT, workout?.let { SportTypeMapper.label(it.sportType) },
@@ -173,7 +175,12 @@ internal fun HomeTab(
 }
 
 private fun HealthDay.recentReadings(metric: String, validRange: IntRange): List<Int> =
-    minutes.asSequence().filter { it.metricCode == metric && it.valueInt in validRange }.map { it.valueInt }.toList().takeLast(36)
+    minutes.asReversed().asSequence()
+        .filter { it.metricCode == metric && it.valueInt in validRange }
+        .take(36)
+        .map { it.valueInt }
+        .toList()
+        .asReversed()
 
 @Composable
 private fun ActivityRingsSummary(day: HealthDay, metadata: DeviceMetadataUiState, duration: Long, ringSize: Dp) {
