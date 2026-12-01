@@ -15,6 +15,14 @@ val keystoreProps = Properties().apply {
 }
 val localKeystoreFile = rootProject.file(keystoreProps.getProperty("storeFile", "signing/companion-keystore.p12"))
 val hasLocalKeystore = keystorePropsFile.exists() && localKeystoreFile.exists()
+val isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+if (isReleaseTaskRequested) {
+    check(hasLocalKeystore) {
+        "Release build requires signing/keystore.properties and keystore file."
+    }
+}
 
 android {
     namespace = "com.thrall.band"
@@ -25,8 +33,8 @@ android {
         applicationId = "com.thrall.band"
         minSdk = 33
         targetSdk = 35
-        versionCode = 35
-        versionName = "0.9.8"
+        versionCode = 36
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -41,6 +49,7 @@ android {
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
+                enableV4Signing = true
             }
         }
     }
@@ -52,7 +61,8 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (hasLocalKeystore) {
                 signingConfig = signingConfigs.getByName("companion")
             }

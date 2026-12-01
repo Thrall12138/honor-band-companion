@@ -2,9 +2,9 @@
 
 An **offline-first** Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**. Weather can use an optional QWeather connection configured on the phone.
 
-## Current build (v0.9.8)
+## Current build (v1.0.0)
 
-The debug build uses `com.thrall.band` and Room v4. First-run launches open a unified permission & background setup guide (`BLUETOOTH_CONNECT`, notification listener access, battery optimization exemption, and optional coarse location for phone-based weather), which can also be reopened later from App Settings or Device status. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
+`com.thrall.band` uses Room v4, local release signing (`signing/keystore.properties`), and R8 code & resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`). First-run launches open a unified permission & background setup guide (`BLUETOOTH_CONNECT`, notification listener access, battery optimization exemption, and optional coarse location for phone-based weather), which can also be reopened later from App Settings or Device status. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
 
 Connection and reconnection trigger clock calibration plus an offline health and workout refresh. The band follows the phone's time zone and 12/24-hour format. Home pull-to-refresh and the device Sync button use the same health queue. Supported band reports schedule the relevant health datasets, workouts or recovery heart rate.
 
