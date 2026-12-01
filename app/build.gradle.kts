@@ -25,8 +25,8 @@ android {
         applicationId = "com.thrall.band"
         minSdk = 33
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.9.4"
+        versionCode = 32
+        versionName = "0.9.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

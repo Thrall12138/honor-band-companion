@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -154,6 +155,7 @@ internal fun HomeTab(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (fontScale > 1.4f || maxWidth < 330.dp) 1 else 2
         val ringSize = if (columns == 1) 98.dp else 134.dp
+        val standardTileSize = fontScale <= 1f && maxWidth >= 360.dp
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = scrollState,
@@ -166,10 +168,10 @@ internal fun HomeTab(
                     ActivityRingsSummary(day, metadata, exercise, ringSize)
                 }
             }
-            tileRows(vitals, columns, onOpenDetail)
+            tileRows(vitals, columns, standardTileSize, onOpenDetail)
             item(key = "hrv") { HrvHomeCard(day) { onOpenDetail(HealthMetric.HRV) } }
             item(key = "sleep") { SleepHomeCard(day) { onOpenDetail(HealthMetric.SLEEP) } }
-            tileRows(metrics, columns, onOpenDetail)
+            tileRows(metrics, columns, standardTileSize, onOpenDetail)
         }
     }
 }
@@ -245,18 +247,25 @@ private fun HomeCard(
     else Card(onClick, cardModifier, shape = shape, colors = colors, content = body)
 }
 
-private fun LazyListScope.tileRows(tiles: List<HealthTile>, columns: Int, onOpen: (HealthMetric) -> Unit) {
-    items(tiles.chunked(columns), key = { it.first().metric.name + "-row" }) { row ->
+private fun LazyListScope.tileRows(
+    tiles: List<HealthTile>, columns: Int, standardTileSize: Boolean, onOpen: (HealthMetric) -> Unit
+) {
+    items(tiles.chunked(columns), key = { it.first().metric.name + "-row" }, contentType = { "tiles" }) { row ->
+        val minHeight = if (row.first().samples == null) 112.dp else 152.dp
+        val rowHeight = when {
+            columns == 1 -> Modifier.heightIn(min = minHeight)
+            standardTileSize -> Modifier.height(minHeight)
+            else -> Modifier.height(IntrinsicSize.Min)
+        }
         Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            Modifier.fillMaxWidth().then(rowHeight),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             for (tile in row) {
                 HomeCard(
                     onClick = { onOpen(tile.metric) },
-                    modifier = Modifier.weight(1f)
-                        .heightIn(min = if (tile.samples == null) 112.dp else 152.dp)
-                        .fillMaxHeight()
+                    modifier = Modifier.weight(1f).heightIn(min = minHeight)
+                        .then(if (columns == 1) Modifier else Modifier.fillMaxHeight())
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(tile.icon, contentDescription = null, tint = tile.color, modifier = Modifier.size(18.dp))
@@ -279,22 +288,25 @@ private fun LazyListScope.tileRows(tiles: List<HealthTile>, columns: Int, onOpen
 
 @Composable
 private fun MiniSparkline(samples: List<Int>, color: Color) {
-    Canvas(Modifier.fillMaxWidth().height(32.dp)) {
-        if (samples.isEmpty()) return@Canvas
+    Spacer(Modifier.fillMaxWidth().height(32.dp).drawWithCache {
+        if (samples.isEmpty()) return@drawWithCache onDrawBehind { }
         val inset = 3.dp.toPx()
         val width = (size.width - inset * 2).coerceAtLeast(0f)
         val height = (size.height - inset * 2).coerceAtLeast(0f)
         val low = samples.min()
         val span = samples.max() - low
+        if (samples.size == 1) {
+            return@drawWithCache onDrawBehind { drawCircle(color, inset, center) }
+        }
         val curve = Path()
         for ((i, value) in samples.withIndex()) {
-            val x = inset + if (samples.size == 1) width / 2 else width * i / (samples.size - 1)
+            val x = inset + width * i / (samples.size - 1)
             val y = inset + if (span == 0) height / 2 else height * (1f - (value - low).toFloat() / span)
-            if (samples.size == 1) drawCircle(color, inset, Offset(x, y))
             if (i == 0) curve.moveTo(x, y) else curve.lineTo(x, y)
         }
-        drawPath(curve, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
-    }
+        val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+        onDrawBehind { drawPath(curve, color, style = stroke) }
+    })
 }
 
 @Composable

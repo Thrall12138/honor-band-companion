@@ -2,7 +2,7 @@
 
 An **offline-first** Android companion app for **Honor Band 11 Pro** (`Milan-B39C`, tested on firmware `20.1.0.48`), built with **Kotlin + Jetpack Compose (Material 3) + Room**. Weather can use an optional QWeather connection configured on the phone.
 
-## Current build (v0.9.4)
+## Current build (v0.9.5)
 
 The debug build uses `com.thrall.band` and Room v4. The device menu opens dedicated pages for health reminders, device settings, notifications, weather, music, wearable alarms, and Find Band.
 
@@ -40,6 +40,7 @@ In Device → Weather Push → QWeather Settings, enter the project API Host, an
    ```bash
    ./gradlew testDebugUnitTest assembleDebug
    ```
-2. *(Optional)* To use a persistent local release/debug keystore, create `signing/keystore.properties` pointing to your `.p12` keystore (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Without `signing/keystore.properties`, Gradle automatically uses the standard Android debug keystore.
+2. For a signed release build, configure `signing/keystore.properties` with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` for your keystore. Use the same signing key as the installed app when updating it.
+3. To test scrolling performance on a connected phone, run `./gradlew :app:installRelease`. This installs the release APK with the baseline profile for the device's Android version.
 
 The verified connection uses an existing Android Bluetooth bond. Standalone first-time pairing and full offline setup still require device verification.
