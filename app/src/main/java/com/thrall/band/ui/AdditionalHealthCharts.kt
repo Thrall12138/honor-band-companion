@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import com.thrall.band.data.HealthDayWindow
-import kotlin.math.abs
+
 
 internal data class TimedReading(val time: Long, val value: Double)
 internal data class ChartSeries(val label: String, val color: Color, val values: List<TimedReading>)
@@ -43,11 +43,13 @@ internal fun DailyReadingPlot(
     }
     val anchors = remember(visible) { visible.flatMap { it.values.map(TimedReading::time) }.distinct().sorted() }
     var cursor by rememberSaveable(title, window.date.toString(), window.zone.id) { mutableStateOf<Long?>(null) }
-    val nearest = cursor?.let { time -> anchors.minByOrNull { abs(it - time) }?.takeIf { abs(it - time) <= gapSec / 2 } }
+    val nearest = cursor?.let { anchors.nearestTimestamp(it, gapSec / 2) }
     val guide = nearest ?: cursor
     val time = if (cursor == null) anchors.lastOrNull() else nearest
     val values = visible.mapNotNull { line ->
-        line.values.firstOrNull { it.time == time }?.let { reading ->
+        if (time == null) return@mapNotNull null
+        val index = line.values.lowerBoundTime(time) { it.time }
+        line.values.getOrNull(index)?.takeIf { it.time == time }?.let { reading ->
             val prefix = if (series.size > 1) "${line.label} " else ""
             prefix + formatDecimal(reading.value, 1)
         }
@@ -58,7 +60,9 @@ internal fun DailyReadingPlot(
         else -> "当天暂无采样"
     }
     ChartReading(label, values.takeIf { it.isNotEmpty() }?.joinToString(" · "), if (time == null && guide == null) "" else unit)
-    val ticks = numericTicks(maxOf(minimumUpper, visible.maxOfOrNull { line -> line.values.maxOfOrNull { it.value } ?: 0.0 } ?: 0.0))
+    val ticks = remember(visible, minimumUpper) {
+        numericTicks(maxOf(minimumUpper, visible.maxOfOrNull { line -> line.values.maxOfOrNull { it.value } ?: 0.0 } ?: 0.0))
+    }
     DayPlot(window, ticks, guide, { cursor = it }, title, anchors) { width, height ->
         fun position(row: TimedReading) = Offset(
             width * fractionOfTime(row.time, window.startSec, end),

@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -78,7 +79,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HealthDay(_selectedHistoryDate.value))
 
     internal fun observeHealthPeriod(metric: HealthMetric, window: HealthPeriodWindow, zone: ZoneId) =
-        repository.observePeriodValues(metric, window, zone)
+        repository.observePeriodValues(metric, window, zone).flowOn(Dispatchers.Default)
 
     internal fun observeCalendarDates(metric: HealthMetric?, window: HealthPeriodWindow, zone: ZoneId) =
         if (metric == null || metric == HealthMetric.ACTIVITY) {

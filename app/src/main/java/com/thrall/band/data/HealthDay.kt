@@ -53,6 +53,30 @@ internal data class HealthDay(
 internal fun List<Int?>.recordedActivityHours(): Int? =
     count { it != null && it > 0 }.takeIf { any { bucket -> bucket != null } }
 
+internal fun dailyExerciseSeconds(
+    intensity: List<IntensityStateEntity>, workouts: List<WorkoutSummaryEntity>,
+    start: Long, endExclusive: Long, zone: ZoneId
+): Map<LocalDate, Long> {
+    fun sumByDay(intervals: List<LongRange>): Map<LocalDate, Long> {
+        val totals = mutableMapOf<LocalDate, Long>()
+        for (interval in intervals) {
+            var from = interval.first
+            while (from <= interval.last) {
+                val day = Instant.ofEpochSecond(from).atZone(zone).toLocalDate()
+                val midnight = day.plusDays(1).atStartOfDay(zone).toEpochSecond()
+                val until = minOf(midnight, interval.last + 1)
+                totals[day] = totals.getOrDefault(day, 0L) + (until - from)
+                from = until
+            }
+        }
+        return totals
+    }
+    val logged = sumByDay(exerciseIntervals(emptyList(), workouts, start, endExclusive))
+    val detected = sumByDay(exerciseIntervals(intensity, emptyList(), start, endExclusive))
+    // The daily view prefers detected activity for the entire local day.
+    return logged + detected
+}
+
 internal fun exerciseIntervals(
     intensity: List<IntensityStateEntity>, workouts: List<WorkoutSummaryEntity>, start: Long, endExclusive: Long
 ): List<LongRange> {

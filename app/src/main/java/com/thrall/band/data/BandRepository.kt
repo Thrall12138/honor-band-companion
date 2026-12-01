@@ -32,7 +32,10 @@ import com.thrall.band.watchface.MagicWfProjectSpec
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -110,9 +113,9 @@ class BandRepository internal constructor(
                 workouts.filter { it.startEpochSec in start..end }, exerciseWorkouts = workouts
             )
         }
-        val sleep = dao.observeSleepSessionInRange(start, end).flatMapLatest { session ->
+        val sleep = dao.observeSleepSessionInRange(start, end).distinctUntilChanged().flatMapLatest { session ->
             if (session == null) flowOf(HealthDay(date))
-            else dao.observeSleepSegments(session.sessionDaySec).flatMapLatest { segments ->
+            else dao.observeSleepSegments(session.sessionDaySec).distinctUntilChanged().flatMapLatest { segments ->
                 val detail = HealthDay(date, sleep = session, sleepSegments = segments)
                 val timeline = sleepTimeline(session, segments)
                 if (timeline == null) flowOf(detail)
@@ -124,7 +127,7 @@ class BandRepository internal constructor(
         combine(measurements, sleep) { day, detail ->
             day.copy(sleep = detail.sleep, sleepSegments = detail.sleepSegments, sleepHrv = detail.sleepHrv)
         }.onStart { emit(HealthDay(date)) }
-    }
+    }.flowOn(Dispatchers.Default)
 
     internal fun observeSleepPeriod(start: LocalDate, endExclusive: LocalDate, zone: ZoneId) = observeHealth { dao ->
         dao.observeSleepSessionsInRange(start.atStartOfDay(zone).toEpochSecond(),
@@ -823,14 +826,16 @@ class BandRepository internal constructor(
         paceFrames: Int,
         exact: Boolean = true
     ): WorkoutDetailResult = workoutDetailSync.withLock {
-        val allPoints = ArrayList<WorkoutDetailPointEntity>()
+        var pointCount = 0
+        var heartRateSum = 0L
+        var heartRateCount = 0
         var complete = true
         for (idx in 0 until detailFrames) {
             val pkt = transport.request(WorkoutProtocol.buildWorkoutDetailRequest(recordId, idx))
             val frame = pkt?.takeIf { it.isReadableReply() }?.let { WorkoutProtocol.parseWorkoutDetail(it.body) }
                 ?.takeIf { it.recordId == recordId && it.index == idx }
             if (frame == null) {
-                complete = !exact && allPoints.isNotEmpty() && pkt != null
+                complete = !exact && pointCount > 0 && pkt != null
                 if (!complete) Log.w(TAG, "WORKOUT_DETAIL_PAGE_UNREADABLE index=$idx status=${pkt?.errorCode}")
                 break
             }
@@ -855,10 +860,17 @@ class BandRepository internal constructor(
                 )
             }
             dao.upsertWorkoutDetailPoints(pointEntities)
-            allPoints += pointEntities
+            pointCount += pointEntities.size
+            for (point in pointEntities) {
+                val hr = point.heartRate ?: continue
+                if (hr in 30..240) {
+                    heartRateSum += hr
+                    heartRateCount++
+                }
+            }
         }
 
-        val allPaces = ArrayList<WorkoutPaceEntity>()
+        var paceCount = 0
         for (idx in 0 until paceFrames) {
             val pkt = transport.request(WorkoutProtocol.buildWorkoutPaceRequest(recordId, idx))
             val pace = pkt?.takeIf { it.isReadableReply() }
@@ -878,15 +890,14 @@ class BandRepository internal constructor(
                 )
             }
             if (paceEntities.isNotEmpty()) dao.upsertWorkoutPaces(paceEntities)
-            allPaces += paceEntities
+            paceCount += paceEntities.size
         }
 
-        if (allPoints.isNotEmpty() || allPaces.isNotEmpty()) {
-            Log.i(TAG, "WORKOUT_DETAIL_OK recordId=$recordId points=${allPoints.size} paces=${allPaces.size}")
+        if (pointCount > 0 || paceCount > 0) {
+            Log.i(TAG, "WORKOUT_DETAIL_OK recordId=$recordId points=$pointCount paces=$paceCount")
         }
-        val heartRates = allPoints.mapNotNull { point -> point.heartRate?.takeIf { it in 30..240 } }
-        WorkoutDetailResult(complete && transport.ensureConnected(),
-            heartRates.takeIf { it.isNotEmpty() }?.average()?.roundToInt())
+        val averageHr = if (heartRateCount > 0) (heartRateSum.toDouble() / heartRateCount).roundToInt() else null
+        WorkoutDetailResult(complete && transport.ensureConnected(), averageHr)
     }
 
     private suspend fun persistSciSleepFrame(database: AppDatabase, frame: SciSleepFrameParsed) = sleepFrameWrites.withLock {

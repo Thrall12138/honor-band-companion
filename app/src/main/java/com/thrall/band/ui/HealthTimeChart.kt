@@ -43,6 +43,28 @@ import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
 
+internal inline fun <T> List<T>.lowerBoundTime(time: Long, timestamp: (T) -> Long): Int {
+    var low = 0
+    var high = size
+    while (low < high) {
+        val mid = low + (high - low) / 2
+        if (timestamp(this[mid]) < time) low = mid + 1 else high = mid
+    }
+    return low
+}
+
+internal fun List<Long>.nearestTimestamp(time: Long, tolerance: Long): Long? {
+    val index = lowerBoundTime(time) { it }
+    val before = getOrNull(index - 1)
+    val after = getOrNull(index)
+    val closest = when {
+        before == null -> after
+        after == null || time - before <= after - time -> before
+        else -> after
+    }
+    return closest?.takeIf { abs(it - time) <= tolerance }
+}
+
 private const val HALF_HOUR_SEC = 1800L
 private const val HEART_RATE_GAP_SEC = 20 * 60L
 // Minute frame values use calories, while the daily summary already uses kilocalories.
@@ -88,10 +110,11 @@ internal fun HeartRateTimeline(samples: List<MinuteSampleEntity>, window: Health
     }
     val chartEnd = window.endSec + 1
     var cursor by rememberSaveable(window.date.toString(), window.zone.id) { mutableStateOf<Long?>(null) }
-    val selected = cursor?.let { time ->
-        readings.minByOrNull { abs(it.epochMinuteSec - time) }
-            ?.takeIf { abs(it.epochMinuteSec - time) <= HEART_RATE_GAP_SEC / 2 }
-    }
+    val anchors = remember(readings) { readings.map { it.epochMinuteSec } }
+    val selected = cursor?.let { anchors.nearestTimestamp(it, HEART_RATE_GAP_SEC / 2) }
+        ?.let { time -> readings[readings.lowerBoundTime(time) { it.epochMinuteSec }] }
+    val low = remember(readings) { readings.minOfOrNull { it.valueInt } }
+    val high = remember(readings) { readings.maxOfOrNull { it.valueInt } }
     val guide = selected?.epochMinuteSec ?: cursor
     DetailCard("心率曲线") {
         if (cursor == null) {
@@ -104,10 +127,10 @@ internal fun HeartRateTimeline(samples: List<MinuteSampleEntity>, window: Health
         } else {
             ChartReading(window.chartTime(requireNotNull(guide)), selected?.valueInt?.toString(), "次/分钟")
         }
-        val upper = if ((readings.maxOfOrNull { it.valueInt } ?: 0) > 200) 240 else 200
+        val upper = if ((high ?: 0) > 200) 240 else 200
         val step = 40
         DayPlot(window, (0..upper step step).map(Int::toDouble), guide, { cursor = it },
-            accessibilityLabel = "心率曲线", anchors = readings.map { it.epochMinuteSec }) { width, height ->
+            accessibilityLabel = "心率曲线", anchors = anchors) { width, height ->
             val strokeWidth = 2.dp.toPx()
             fun pos(row: MinuteSampleEntity) = Offset(
                 fractionOfTime(row.epochMinuteSec, window.startSec, chartEnd) * width,
@@ -126,7 +149,7 @@ internal fun HeartRateTimeline(samples: List<MinuteSampleEntity>, window: Health
             selected?.let { drawCircle(color, 4.dp.toPx(), pos(it)) }
         }
         if (readings.isNotEmpty()) {
-            Text("最低 ${readings.minOf { it.valueInt }} · 最高 ${readings.maxOf { it.valueInt }} 次/分钟",
+            Text("最低 $low · 最高 $high 次/分钟",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

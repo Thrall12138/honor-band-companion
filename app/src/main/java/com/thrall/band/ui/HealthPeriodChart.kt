@@ -23,8 +23,7 @@ import com.thrall.band.ble.protocol.BODY_ENERGY_METRIC
 import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
 import com.thrall.band.data.BandRepository
 import com.thrall.band.data.DailyMetricQuery
-import com.thrall.band.data.HealthDayWindow
-import com.thrall.band.data.exerciseIntervals
+import com.thrall.band.data.dailyExerciseSeconds
 import com.thrall.band.ui.theme.HealthBlue
 import com.thrall.band.ui.theme.HealthHeartCoral
 import com.thrall.band.ui.theme.HealthOrange
@@ -90,11 +89,8 @@ internal fun BandRepository.observePeriodValues(
                 }
         }
         HealthMetric.WORKOUT_DURATION -> observeExercisePeriod(start, end).map { (states, workouts) ->
-            generateSequence(interval.start) { it.plusDays(1) }.takeWhile { it < interval.endExclusive }.mapNotNull { day ->
-                val window = HealthDayWindow(day, zone)
-                val ranges = exerciseIntervals(states, workouts, window.startSec, window.endSec + 1)
-                if (ranges.isEmpty()) null else day to listOf(ranges.sumOf { it.last - it.first + 1 } / 60.0)
-            }.toMap()
+            dailyExerciseSeconds(states, workouts, start, end + 1, zone)
+                .mapValues { (_, seconds) -> listOf(seconds / 60.0) }
         }
         HealthMetric.WORKOUT -> observeWorkoutPeriod(start, end).map { records ->
             records.groupingBy { date(it.startEpochSec) }.eachCount().mapValues { (_, total) -> listOf(total.toDouble()) }

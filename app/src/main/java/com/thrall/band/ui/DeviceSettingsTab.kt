@@ -74,8 +74,10 @@ internal fun DeviceSettingsTab(
                 }
             }
         }
+        val scrollState = rememberScrollState()
+        val scrolling = if (page == DevicePage.NOTIFICATIONS) Modifier else Modifier.verticalScroll(scrollState)
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxSize().then(scrolling)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {

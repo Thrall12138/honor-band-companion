@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -45,9 +47,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +63,8 @@ import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.AlarmProtocol
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.data.DeviceMetadataUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.util.Locale
 
@@ -281,17 +285,52 @@ internal fun SystemNotificationAccess() {
 @Composable
 internal fun NotificationSettings(metadata: DeviceMetadataUiState, viewModel: MainViewModel) {
     val context = LocalContext.current
-    val apps = remember(context) {
-        val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val manager = context.packageManager
-        val collator = Collator.getInstance()
-        manager.queryIntentActivities(launch, 0).mapNotNull { info ->
-            val packageName = info.activityInfo.packageName
-            if (packageName == context.packageName) null else packageName to info.loadLabel(manager).toString()
-        }.distinctBy { it.first }.sortedWith { a, b -> collator.compare(a.second, b.second) }
+    val apps by produceState<List<Pair<String, String>>?>(null, context) {
+        value = withContext(Dispatchers.IO) {
+            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val manager = context.packageManager
+            val collator = Collator.getInstance()
+            manager.queryIntentActivities(launch, 0)
+                .filter { it.activityInfo.packageName != context.packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .map { it.activityInfo.packageName to it.loadLabel(manager).toString() }
+                .sortedWith { a, b -> collator.compare(a.second, b.second) }
+        }
     }
+    val packages = apps.orEmpty()
+    val orderedApps = remember(packages, metadata.notifAllowedPackages, metadata.notifAllowAllApps) {
+        if (metadata.notifAllowAllApps) packages
+        else packages.sortedByDescending { it.first in metadata.notifAllowedPackages }
+    }
+    val enabled = metadata.notifForwardEnabled
     SettingsPanel {
-        val enabled = metadata.notifForwardEnabled
+        LazyColumn {
+            item { NotificationControls(metadata, viewModel) }
+            if (packages.isEmpty()) {
+                item {
+                    Text(if (apps == null) "正在读取应用…" else "暂无可列出的应用",
+                        Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            items(orderedApps, key = { it.first }) { (pkg, title) ->
+                SettingToggle(title, metadata.notifAllowAllApps || pkg in metadata.notifAllowedPackages, enabled) { allowed ->
+                    viewModel.updateNotificationPrefs { settings ->
+                        val previous = if (settings.notifAllowAllApps) {
+                            settings.notifAllowedPackages + packages.map { it.first }
+                        } else settings.notifAllowedPackages
+                        settings.copy(notifAllowAllApps = false, notifAllowedPackages = if (allowed) previous + pkg else previous - pkg)
+                    }
+                }
+                SettingDivider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationControls(metadata: DeviceMetadataUiState, viewModel: MainViewModel) {
+    val enabled = metadata.notifForwardEnabled
+    Column {
         SettingToggle("消息通知", enabled) { checked ->
             viewModel.updateNotificationPrefs { it.copy(notifForwardEnabled = checked) }
         }
@@ -316,25 +355,6 @@ internal fun NotificationSettings(metadata: DeviceMetadataUiState, viewModel: Ma
         }
         SettingDivider()
         SettingsLabel("应用")
-        if (apps.isEmpty()) {
-            Text("暂无可列出的应用", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-        }
-        val orderedApps = remember(apps, metadata.notifAllowedPackages, metadata.notifAllowAllApps) {
-            apps.sortedByDescending { metadata.notifAllowAllApps || it.first in metadata.notifAllowedPackages }
-        }
-        for ((pkg, title) in orderedApps) {
-            key(pkg) {
-                SettingToggle(title, metadata.notifAllowAllApps || pkg in metadata.notifAllowedPackages, enabled) { allowed ->
-                    viewModel.updateNotificationPrefs { settings ->
-                        val previous = if (settings.notifAllowAllApps) {
-                            settings.notifAllowedPackages + apps.map { it.first }
-                        } else settings.notifAllowedPackages
-                        settings.copy(notifAllowAllApps = false, notifAllowedPackages = if (allowed) previous + pkg else previous - pkg)
-                    }
-                }
-                SettingDivider()
-            }
-        }
     }
 }
 

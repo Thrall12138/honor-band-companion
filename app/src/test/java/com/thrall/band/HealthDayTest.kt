@@ -5,9 +5,11 @@ import com.thrall.band.data.HealthDayWindow
 import com.thrall.band.data.IntensityStateEntity
 import com.thrall.band.data.MinuteSampleEntity
 import com.thrall.band.data.WorkoutSummaryEntity
+import com.thrall.band.data.dailyExerciseSeconds
 import com.thrall.band.data.pickerDate
 import com.thrall.band.data.recordedActivityHours
 import com.thrall.band.data.toPickerMillis
+import com.thrall.band.ui.nearestTimestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -46,6 +48,33 @@ class HealthDayTest {
         )
         assertEquals(720L, logged.copy(intensity = detected).exerciseSeconds(window))
         assertEquals(0L, HealthDay(date).exerciseSeconds(window))
+    }
+
+    @Test
+    fun chartSelectionKeepsTiesGapsAndEdges() {
+        val times = listOf(10L, 20L, 20L, 40L)
+        assertEquals(10L, times.nearestTimestamp(15, 5))
+        assertEquals(20L, times.nearestTimestamp(20, 0))
+        assertEquals(40L, times.nearestTimestamp(43, 3))
+        assertEquals(10L, times.nearestTimestamp(8, 2))
+        assertNull(times.nearestTimestamp(30, 9))
+        assertNull(emptyList<Long>().nearestTimestamp(10, 5))
+    }
+
+    @Test
+    fun periodExerciseMatchesEachDayAcrossFallBackAndMidnight() {
+        val zone = ZoneId.of("America/New_York")
+        val days = (0L..4L).map { HealthDayWindow(LocalDate.of(2026, 10, 31).plusDays(it), zone) }
+        val start = days.first().startSec
+        val states = listOf(IntensityStateEntity(start - 60, start + 300, 1),
+            IntensityStateEntity(start + 250, start + 480, 3),
+            IntensityStateEntity(days[1].startSec, days[1].endSec + 200, 9))
+        val workouts = listOf(WorkoutSummaryEntity(1, 0, start - 120, 4 * 86400, 0, 0, 0, 0))
+        val totals = dailyExerciseSeconds(states, workouts, start, days.last().endSec + 1, zone)
+        for (day in days) {
+            val expected = HealthDay(day.date, intensity = states, workouts = workouts).exerciseSeconds(day)
+            assertEquals(expected.takeIf { it > 0 }, totals[day.date])
+        }
     }
 
     @Test

@@ -75,6 +75,7 @@ import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.thrall.band.data.HealthDay
 import kotlinx.coroutines.launch
 
@@ -311,7 +312,7 @@ fun MainScreen(viewModel: MainViewModel) {
                                 0 -> Column(Modifier.fillMaxSize()) {
                                     val metric = page.healthMetric
                                     val selectedDate by viewModel.selectedHistoryDate.collectAsState()
-                                    val day by viewModel.selectedDay.collectAsState()
+                                    val day by viewModel.selectedDay.collectAsStateWithLifecycle()
                                     val currentDay = day.takeIf { it.date == selectedDate } ?: HealthDay(selectedDate)
                                     // Keep the leaving detail on its last date while Home resets to today.
                                     var lastReading by remember { mutableStateOf(HealthPageReading(currentDay, detailPeriod)) }
@@ -341,17 +342,17 @@ fun MainScreen(viewModel: MainViewModel) {
                                             }
                                         }
                                         val isWorkout = metric == HealthMetric.WORKOUT
-                                        val workoutId = if (isWorkout) viewModel.selectedWorkoutId.collectAsState().value else null
-                                        val workoutPoints = if (isWorkout) viewModel.selectedWorkoutPoints.collectAsState().value else emptyList()
-                                        val workoutPaces = if (isWorkout) viewModel.selectedWorkoutPaces.collectAsState().value else emptyList()
-                                        val workoutRecovery = if (isWorkout) viewModel.selectedWorkoutRecovery.collectAsState().value else null
+                                        val workoutId = if (isWorkout) viewModel.selectedWorkoutId.collectAsStateWithLifecycle().value else null
+                                        val workoutPoints = if (isWorkout) viewModel.selectedWorkoutPoints.collectAsStateWithLifecycle().value else emptyList()
+                                        val workoutPaces = if (isWorkout) viewModel.selectedWorkoutPaces.collectAsStateWithLifecycle().value else emptyList()
+                                        val workoutRecovery = if (isWorkout) viewModel.selectedWorkoutRecovery.collectAsStateWithLifecycle().value else null
                                         val periodValues = if (pagePeriod != HealthPeriod.DAY) {
                                             val periodWindow = pagePeriod.window(pageDate)
                                             key(metric, periodWindow, calendar.zone) {
                                                 val periods = remember(metric, periodWindow, calendar.zone) {
                                                     viewModel.observeHealthPeriod(metric, periodWindow, calendar.zone)
                                                 }
-                                                val values by periods.collectAsState(initial = emptyMap())
+                                                val values by periods.collectAsStateWithLifecycle(initialValue = emptyMap())
                                                 values
                                             }
                                         } else emptyMap()
