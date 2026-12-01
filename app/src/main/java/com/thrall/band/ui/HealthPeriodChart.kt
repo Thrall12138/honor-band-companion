@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.BODY_ENERGY_METRIC
 import com.thrall.band.ble.protocol.STRESS_METRIC_CODE
@@ -69,6 +70,9 @@ internal fun BandRepository.observePeriodValues(
                 }
             }
             HealthMetric.ACTIVE_HOURS -> stats.map { rows -> rows.associate { date(it.dayStart) to listOf(it.activeHours.toDouble()) } }
+            HealthMetric.HEART_RATE, HealthMetric.BLOOD_OXYGEN -> stats.map { rows ->
+                rows.associate { date(it.dayStart) to listOf(it.low.toDouble(), it.high.toDouble()) }
+            }
             else -> stats.map { rows -> rows.associate { date(it.dayStart) to listOf(it.mean) } }
         }
     }
@@ -99,13 +103,15 @@ internal fun BandRepository.observePeriodValues(
     }
 }
 
-private data class PeriodStyle(val unit: String, val lines: List<Pair<String, Color>>, val sum: Boolean = false)
+private data class PeriodStyle(
+    val unit: String, val lines: List<Pair<String, Color>>, val sum: Boolean = false, val range: Boolean = false
+)
 
 private fun HealthMetric.periodStyle(): PeriodStyle {
     fun single(unit: String, color: Color, sum: Boolean = false) = PeriodStyle(unit, listOf(title to color), sum)
     return when (this) {
-        HealthMetric.HEART_RATE -> single("次/分钟", HealthHeartCoral)
-        HealthMetric.BLOOD_OXYGEN -> single("%", HealthBlue)
+        HealthMetric.HEART_RATE -> PeriodStyle("次/分钟", listOf(title to HealthHeartCoral), range = true)
+        HealthMetric.BLOOD_OXYGEN -> PeriodStyle("%", listOf(title to HealthBlue), range = true)
         HealthMetric.STRESS, HealthMetric.BODY_ENERGY -> single("分", HealthTeal)
         HealthMetric.STEPS -> single("步", HealthBlue, true)
         HealthMetric.CALORIES -> single("千卡", HealthOrange, true)
@@ -121,6 +127,7 @@ private fun HealthMetric.periodStyle(): PeriodStyle {
 }
 
 private val periodDateLabel = DateTimeFormatter.ofPattern("M月d日")
+private val weekDayLabels = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 @Composable
 internal fun HealthPeriodChart(
@@ -134,49 +141,66 @@ internal fun HealthPeriodChart(
         generateSequence(window.start) { if (year) it.plusMonths(1) else it.plusDays(1) }
             .takeWhile { it < window.endExclusive }.toList()
     }
-    val values = remember(dates, year, points, style.sum) {
+    val values = remember(dates, year, points, metric) {
         if (!year) dates.map { points[it] }
         else {
-            val grouped = points.entries.groupBy { it.key.monthValue }
-            dates.map { date -> grouped[date.monthValue]?.let { group ->
-                style.lines.indices.map { index ->
-                    val series = group.map { it.value[index] }
-                    if (style.sum) series.sum() else series.average()
+            val grouped = points.entries.groupBy({ it.key.monthValue }, { it.value })
+            dates.map { date -> grouped[date.monthValue]?.let { rows ->
+                if (style.range) listOf(rows.minOf { it[0] }, rows.maxOf { it[1] })
+                else style.lines.indices.map { index ->
+                    if (style.sum) rows.sumOf { it[index] } else rows.map { it[index] }.average()
                 }
             } }
         }
     }
     var selected by rememberSaveable(metric.name, period.name, window.start.toString()) { mutableStateOf<Int?>(null) }
     val index = selected?.takeIf { it in dates.indices }
+        ?: if (style.range) values.indexOfLast { it != null }.takeIf { it >= 0 } else null
     val date = index?.let { dates[it] }
     val chosen = if (index != null) values[index] else points.values.takeIf { it.isNotEmpty() }?.let { rows ->
         style.lines.indices.map { index ->
             if (style.sum) rows.sumOf { it[index] } else rows.map { it[index] }.average()
         }
     }
-    val xTicks = remember(dates, year) {
+    val xTicks = remember(dates, period, style.range) {
         val indices = when {
             dates.size <= 7 -> dates.indices.toList()
             else -> (0..4).map { it * dates.lastIndex / 4 }
         }
         indices.map { index ->
-            (index * 2L + 1) to if (year) "${dates[index].monthValue}月" else "${dates[index].dayOfMonth}日"
+            val day = dates[index]
+            (index * 2L + 1) to when {
+                year -> "${day.monthValue}月"
+                period == HealthPeriod.WEEK && style.range -> weekDayLabels[day.dayOfWeek.ordinal]
+                else -> "${day.dayOfMonth}日"
+            }
         }
     }
     val upper = values.maxOfOrNull { row ->
         if (stack) row?.sum() ?: 0.0 else row?.maxOrNull() ?: 0.0
     } ?: 0.0
-    val ticks = numericTicks(upper)
+    val ticks = when (metric) {
+        HealthMetric.BLOOD_OXYGEN -> (70..100 step 5).map(Int::toDouble)
+        HealthMetric.HEART_RATE -> numericTicks(upper.coerceAtLeast(200.0))
+        else -> numericTicks(upper)
+    }
 
     DetailCard(if (stack) "各睡眠阶段时长" else metric.title) {
         val label = when {
-            date != null && year -> "${date.monthValue}月${if (style.sum) "合计" else "日均"}"
+            date != null && year -> "${date.monthValue}月${when {
+                style.range -> "范围"
+                style.sum -> "合计"
+                else -> "日均"
+            }}"
             date != null -> date.format(periodDateLabel)
             chosen == null -> "这个周期暂无记录"
             style.sum -> "周期合计"
             else -> "周期日均"
         }
-        if (style.lines.size == 1) {
+        if (style.range) {
+            val value = chosen?.let { "${it[0].toInt()}–${it[1].toInt()}" }
+            ChartReading(label, value, if (date == null) "" else style.unit)
+        } else if (style.lines.size == 1) {
             val value = chosen?.single()?.let { formatDecimal(it, 1) }
                 ?: "0".takeIf { metric == HealthMetric.WORKOUT_DURATION }
             ChartReading(label, value, if (date != null || value != null) style.unit else "")
@@ -187,18 +211,32 @@ internal fun HealthPeriodChart(
                 Text("$name $amount ${style.unit}", color = color, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        TimePlot(0, dates.size * 2L, xTicks, ticks, selected?.let { it * 2L + 1 },
+        TimePlot(0, dates.size * 2L, xTicks, ticks, index?.let { it * 2L + 1 },
             { selected = (it / 2).toInt() }, metric.title, dates.indices.map { it * 2L + 1 }) { width, height ->
             val cell = width / dates.size
-            values.forEachIndexed { index, data ->
+            values.forEachIndexed { bar, data ->
                 if (data == null) return@forEachIndexed
+                val alpha = if (index == null || index == bar) 1f else 0.55f
+                if (style.range) {
+                    val stroke = minOf(cell * 0.48f, 11.dp.toPx(), height)
+                    val axisRange = ticks.last() - ticks.first()
+                    fun y(value: Double) = (height * (ticks.last() - value) / axisRange).toFloat()
+                        .coerceIn(stroke / 2, height - stroke / 2)
+                    val x = cell * (bar + 0.5f)
+                    val color = style.lines.first().second.copy(alpha = alpha)
+                    val high = y(data[1])
+                    val low = y(data[0])
+                    if (high == low) drawCircle(color, stroke / 2, Offset(x, high))
+                    else drawLine(color, Offset(x, high), Offset(x, low), stroke, StrokeCap.Round)
+                    return@forEachIndexed
+                }
                 val space = cell * 0.66f
                 val barWidth = if (stack) space else space / data.size
                 var bottom = height
                 for ((line, amount) in data.withIndex()) {
                     val h = (height * amount / ticks.last()).toFloat()
-                    val x = cell * index + (cell - space) / 2 + if (stack) 0f else line * barWidth
-                    val tint = style.lines[line].second.copy(alpha = if (selected == null || selected == index) 1f else 0.55f)
+                    val x = cell * bar + (cell - space) / 2 + if (stack) 0f else line * barWidth
+                    val tint = style.lines[line].second.copy(alpha = alpha)
                     if (h > 0) drawRoundRect(tint, Offset(x, bottom - h), Size(barWidth, h), CornerRadius(1.dp.toPx()))
                     if (stack) bottom -= h
                 }

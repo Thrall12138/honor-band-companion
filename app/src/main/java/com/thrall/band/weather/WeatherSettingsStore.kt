@@ -17,7 +17,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 internal data class WeatherSettings(
-    val host: String = "", val auth: QWeatherAuth = QWeatherAuth.API_KEY,
+    val host: String = "",
     val city: String = "", val usePhoneLocation: Boolean = false, val hasCredential: Boolean = false,
     val tideStation: String = "", val revision: Long = 0
 )
@@ -28,31 +28,30 @@ internal class WeatherSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("qweather_settings", Context.MODE_PRIVATE)
     private val _settings = MutableStateFlow(WeatherSettings(
         host = prefs.getString("host", "").orEmpty(),
-        auth = QWeatherAuth.entries.firstOrNull { it.name == prefs.getString("auth", "") } ?: QWeatherAuth.API_KEY,
         city = prefs.getString("city", "").orEmpty(),
         usePhoneLocation = prefs.getBoolean("location", false),
-        hasCredential = prefs.contains("credential"),
+        hasCredential = prefs.contains("credential") && prefs.getString("auth", "API_KEY") == "API_KEY",
         tideStation = prefs.getString("tide_station", "").orEmpty()
     ))
     val settings = _settings.asStateFlow()
 
     @Synchronized
-    fun save(host: String, auth: QWeatherAuth, city: String, useLocation: Boolean, secret: String, tideStation: String): String? {
+    fun save(host: String, city: String, useLocation: Boolean, secret: String, tideStation: String): String? {
         val domain = qWeatherHost(host) ?: return "请输入和风控制台的 API Host"
-        val text = secret.trim().removePrefix("Bearer ").trim()
+        val text = secret.trim()
         val previous = _settings.value
         val station = tideStation.trim().uppercase(java.util.Locale.ROOT)
         if (station.isNotEmpty() && !station.matches(Regex("P[0-9]{3,12}"))) return "请输入有效的潮汐站 Location ID"
         if (city.trim().isEmpty() && !useLocation) return "请输入城市名称或 Location ID"
-        if (text.isEmpty() && (!previous.hasCredential || previous.auth != auth || previous.host != domain)) {
-            return "请输入对应的和风天气凭据"
+        if (text.isEmpty() && (!previous.hasCredential || previous.host != domain)) {
+            return "请输入对应的和风天气 API Key"
         }
-        if (text.any { it <= ' ' || it >= '\u007f' } || text.length > 8192) return "天气凭据格式无效"
+        if (text.any { it <= ' ' || it >= '\u007f' } || text.length > 8192) return "API Key 格式无效"
         val encrypted = if (text.isNotEmpty()) {
             runCatching { encrypt(text) }.getOrNull() ?: return "无法保存天气凭据"
         } else null
-        val next = WeatherSettings(domain, auth, city.trim(), useLocation, true, station, previous.revision + 1)
-        val edit = prefs.edit().putString("host", domain).putString("auth", auth.name)
+        val next = WeatherSettings(domain, city.trim(), useLocation, true, station, previous.revision + 1)
+        val edit = prefs.edit().putString("host", domain).putString("auth", "API_KEY")
             .putString("city", next.city).putBoolean("location", useLocation).putString("tide_station", station)
         if (encrypted != null) edit.putString("credential", encrypted)
         if (next.city != previous.city || next.usePhoneLocation != previous.usePhoneLocation || next.host != previous.host) {
@@ -67,7 +66,7 @@ internal class WeatherSettingsStore(context: Context) {
 
     @Synchronized
     fun credential(settings: WeatherSettings): String? {
-        if (_settings.value != settings) return null
+        if (_settings.value != settings || !settings.hasCredential) return null
         val encrypted = prefs.getString("credential", null) ?: return null
         return runCatching {
             val (iv, blob) = encrypted.split(':', limit = 2)

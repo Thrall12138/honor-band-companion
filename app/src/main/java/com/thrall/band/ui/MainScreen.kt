@@ -89,7 +89,11 @@ fun MainScreen(viewModel: MainViewModel) {
     val detail = savedDetail?.takeUnless { it == HealthMetric.ACTIVITY }
     var detailPeriod by rememberSaveable { mutableStateOf(HealthPeriod.DAY) }
     var savedDevicePage by rememberSaveable { mutableStateOf<DevicePage?>(null) }
-    val devicePage = savedDevicePage?.takeUnless { it == DevicePage.MORE }
+    val devicePage = when (savedDevicePage) {
+        DevicePage.MORE -> null
+        DevicePage.WEATHER_ENTRY -> DevicePage.WEATHER
+        else -> savedDevicePage
+    }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
     val homeScroll = rememberScrollState()
     val today = calendar.today
@@ -130,7 +134,10 @@ fun MainScreen(viewModel: MainViewModel) {
     }
     LaunchedEffect(selectedDate) { homeScroll.scrollTo(0) }
     if (showCalendar) {
-        HealthDatePicker(selectedDate, today, onSelect = {
+        val observeDates = remember(detail, calendar.zone) {
+            { window: HealthPeriodWindow -> viewModel.observeCalendarDates(detail, window, calendar.zone) }
+        }
+        HealthDatePicker(selectedDate, today, observeDates, onSelect = {
             viewModel.selectHistoryDate(it)
             showCalendar = false
         }, onDismiss = { showCalendar = false })

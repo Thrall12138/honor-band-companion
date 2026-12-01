@@ -28,7 +28,6 @@ import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.roundToInt
 
-internal enum class QWeatherAuth { API_KEY, JWT }
 
 internal data class WeatherPlace(val name: String, val latitude: Double, val longitude: Double, val zoneId: String) {
     val coordinates: String get() = String.format(Locale.ROOT, "%.2f/%.2f", latitude, longitude)
@@ -52,7 +51,7 @@ internal fun qWeatherHost(input: String): String? {
         host.endsWith(".qweatherapi.com") && host.length > ".qweatherapi.com".length }
 }
 
-internal class QWeatherClient(private val host: String, private val auth: QWeatherAuth, private val secret: String) {
+internal class QWeatherClient(private val host: String, private val apiKey: String) {
     suspend fun findPlace(query: String): WeatherPlace? =
         lookupCity(query).firstNotNullOfOrNull { location ->
                 val name = location.string("name")?.takeIf(String::isNotBlank) ?: return@firstNotNullOfOrNull null
@@ -117,10 +116,7 @@ internal class QWeatherClient(private val host: String, private val auth: QWeath
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Accept-Encoding", "gzip")
             connection.setRequestProperty("Accept", "application/json")
-            when (auth) {
-                QWeatherAuth.API_KEY -> connection.setRequestProperty("X-QW-Api-Key", secret)
-                QWeatherAuth.JWT -> connection.setRequestProperty("Authorization", "Bearer $secret")
-            }
+            connection.setRequestProperty("X-QW-Api-Key", apiKey)
             val status = connection.responseCode
             if (status !in 200..299) throw QWeatherHttpFailure(status)
             val input = connection.inputStream

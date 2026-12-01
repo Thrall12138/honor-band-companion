@@ -7,7 +7,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.thrall.band.BandCompanionApp
 import com.thrall.band.ble.ConnectionState
-import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.ble.protocol.MagicWfInfoParsed
@@ -25,7 +24,6 @@ import com.thrall.band.data.SyncDataset
 import com.thrall.band.data.SyncOutcome
 import com.thrall.band.watchface.MagicWfBinaryCompiler
 import com.thrall.band.watchface.MagicWfProjectSpec
-import com.thrall.band.weather.QWeatherAuth
 import com.thrall.band.weather.WeatherTrigger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +79,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun observeHealthPeriod(metric: HealthMetric, window: HealthPeriodWindow, zone: ZoneId) =
         repository.observePeriodValues(metric, window, zone)
+
+    internal fun observeCalendarDates(metric: HealthMetric?, window: HealthPeriodWindow, zone: ZoneId) =
+        if (metric == null || metric == HealthMetric.ACTIVITY) {
+            repository.observeHealthDates(window.start, window.endExclusive, zone)
+        } else {
+            observeHealthPeriod(metric, window, zone).map { it.keys.toSet() }
+        }
 
     private val _selectedWorkoutId = MutableStateFlow<Int?>(null)
     val selectedWorkoutId: StateFlow<Int?> = _selectedWorkoutId.asStateFlow()
@@ -317,11 +322,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal fun checkWeatherAfterLocationPermission() = app.weather.request(WeatherTrigger.ENABLE)
 
     internal fun saveOnlineWeather(
-        host: String, auth: QWeatherAuth, city: String, location: Boolean, secret: String, tideStation: String,
+        host: String, city: String, location: Boolean, secret: String, tideStation: String,
         onResult: (String?) -> Unit
     ) {
         viewModelScope.launch {
-            val error = withContext(Dispatchers.IO) { app.weather.save(host, auth, city, location, secret, tideStation) }
+            val error = withContext(Dispatchers.IO) { app.weather.save(host, city, location, secret, tideStation) }
             if (error == null) _actionMessage.value = "已保存和风天气设置"
             onResult(error)
         }
@@ -385,13 +390,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMusicBridgeEnabled(enabled: Boolean) {
         repository.preferences.update { it.copy(musicBridgeEnabled = enabled) }
-    }
-
-    fun pushWeather(draft: WeatherDraft) {
-        viewModelScope.launch {
-            val ok = app.weather.pushManual(draft)
-            _actionMessage.value = if (ok) "天气实况已同步至手环" else "天气推送失败"
-        }
     }
 
     fun refreshWatchFaces() {

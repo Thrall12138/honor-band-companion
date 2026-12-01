@@ -107,6 +107,10 @@ interface BandDao {
     @RawQuery(observedEntities = [MinuteSampleEntity::class])
     fun observeDailyMinuteTotals(query: SupportSQLiteQuery): Flow<List<DailyMinuteTotals>>
 
+    @RawQuery(observedEntities = [DailySummaryEntity::class, MinuteSampleEntity::class, SleepSessionEntity::class,
+        HrvSampleEntity::class, WorkoutSummaryEntity::class, IntensityStateEntity::class])
+    fun observeRecordedDayStarts(query: SupportSQLiteQuery): Flow<List<Long>>
+
     @Query("SELECT * FROM daily_summary WHERE dayEpochSec BETWEEN :startSec AND :endSec")
     fun observeSummaries(startSec: Long, endSec: Long): Flow<List<DailySummaryEntity>>
 

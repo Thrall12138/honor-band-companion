@@ -8,18 +8,19 @@ internal data class WidgetBinding(
     val sampleIcon: Int = 0,
     val sampleNumber: String = "",
     val placeholder: Boolean = false,
-    val suffix: String? = null
+    val suffix: String? = null,
+    val maximumDigits: Int = 0
 )
 
 // The photo-face editor uses different IDs for the container, state icon and numeric value.
 internal val WatchFaceMetric.binding: WidgetBinding
     get() = when (this) {
-        WatchFaceMetric.STEPS -> WidgetBinding(10, numberValue = 0, sampleNumber = "8520")
-        WatchFaceMetric.BATTERY -> WidgetBinding(17, 22, 243, 9, 8, "80", true, "%")
-        WatchFaceMetric.HEART_RATE -> WidgetBinding(11, numberValue = 0, sampleNumber = "72", placeholder = true)
+        WatchFaceMetric.STEPS -> WidgetBinding(10, numberValue = 0, sampleNumber = "8520", maximumDigits = 6)
+        WatchFaceMetric.BATTERY -> WidgetBinding(17, 22, 243, 9, 8, "80", true, "%", maximumDigits = 3)
+        WatchFaceMetric.HEART_RATE -> WidgetBinding(11, numberValue = 0, sampleNumber = "72", placeholder = true, maximumDigits = 3)
         // The weather icon and signed current temperature use separate firmware values.
-        WatchFaceMetric.WEATHER -> WidgetBinding(21, 28, 248, 4, 1, "-9", true, "°")
-        WatchFaceMetric.CALORIES -> WidgetBinding(12, numberValue = 1, sampleNumber = "360")
+        WatchFaceMetric.WEATHER -> WidgetBinding(21, 28, 248, 4, 1, "-9", true, "°", maximumDigits = 3)
+        WatchFaceMetric.CALORIES -> WidgetBinding(12, numberValue = 1, sampleNumber = "360", maximumDigits = 5)
         WatchFaceMetric.MOON_PHASE -> WidgetBinding(21, 8, 116, sampleIcon = 2)
     }
 

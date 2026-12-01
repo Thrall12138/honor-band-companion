@@ -15,12 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.BluetoothConnected
-import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -29,7 +27,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,11 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.PairedBand
-import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.ui.theme.HealthGreen
 import com.thrall.band.ui.theme.HealthTeal
@@ -126,8 +121,9 @@ internal fun DeviceSettingsTab(
                     SettingToggle("手环日程", metadata.scheduleEnabled, subtitle = "管理穿戴设备上的日程开关", onChange = viewModel::setScheduleEnabled)
                 }
                 DevicePage.NOTIFICATIONS -> NotificationSettings(metadata, viewModel)
-                DevicePage.WEATHER -> OnlineWeatherSettings(metadata, viewModel) { onNavigate(DevicePage.WEATHER_ENTRY) }
-                DevicePage.WEATHER_ENTRY -> WeatherToolsCard(metadata, viewModel::pushWeather)
+                DevicePage.WEATHER, DevicePage.WEATHER_ENTRY ->
+                    OnlineWeatherSettings(metadata, viewModel) { onNavigate(DevicePage.WEATHER_GUIDE) }
+                DevicePage.WEATHER_GUIDE -> QWeatherSetupGuide()
                 DevicePage.MUSIC -> SettingsPanel {
                     SettingToggle("手环控制手机音乐", metadata.musicBridgeEnabled, onChange = viewModel::setMusicBridgeEnabled)
                     if (metadata.musicBridgeEnabled) {
@@ -306,110 +302,4 @@ private fun TimeSettingsCard(
             }
         }
     }
-}
-
-private val weatherPhenomena = listOf(
-    0 to "晴", 1 to "多云", 2 to "阴", 7 to "小雨",
-    8 to "中雨", 4 to "雷阵雨", 14 to "小雪", 53 to "霾"
-)
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun WeatherToolsCard(metadata: DeviceMetadataUiState, onPushWeather: (WeatherDraft) -> Unit) {
-    var city by remember(metadata.weatherCity) { mutableStateOf(metadata.weatherCity) }
-    var phenomenon by remember(metadata.weatherPhenomenon) { mutableIntStateOf(metadata.weatherPhenomenon) }
-    var current by remember(metadata.weatherCurC) { mutableStateOf(metadata.weatherCurC.toString()) }
-    var low by remember(metadata.weatherLowC) { mutableStateOf(metadata.weatherLowC.toString()) }
-    var high by remember(metadata.weatherHighC) { mutableStateOf(metadata.weatherHighC.toString()) }
-    var aqi by remember(metadata.weatherAqi) { mutableStateOf(metadata.weatherAqi.toString()) }
-
-    val currentC = current.toIntOrNull()
-    val lowC = low.toIntOrNull()
-    val highC = high.toIntOrNull()
-    val aqiValue = aqi.toIntOrNull()
-    val draft = if (currentC != null && lowC != null && highC != null && aqiValue != null && city.isNotBlank()) {
-        WeatherDraft(
-            city = city.trim(),
-            phenomenon = phenomenon,
-            currentC = currentC.coerceIn(-40, 50),
-            lowC = lowC.coerceIn(-40, 50),
-            highC = highC.coerceIn(-40, 50),
-            fahrenheit = metadata.weatherFahrenheit,
-            aqi = aqiValue.coerceIn(0, 999)
-        )
-    } else {
-        null
-    }
-
-    DeviceToolCard("离线天气实况推送") {
-        OutlinedTextField(
-            value = city,
-            onValueChange = { city = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("城市名称") },
-            singleLine = true
-        )
-        Column {
-            Text("天气现象", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                weatherPhenomena.forEach { (code, label) ->
-                    FilterChip(
-                        selected = phenomenon == code,
-                        onClick = { phenomenon = code },
-                        label = { Text(label) }
-                    )
-                }
-            }
-        }
-        Text("输入温度（℃）", style = MaterialTheme.typography.labelLarge)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WeatherNumberField("当前温度", current, { current = it }, Modifier.weight(1f), allowNegative = true)
-            WeatherNumberField("AQI", aqi, { aqi = it }, Modifier.weight(1f))
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WeatherNumberField("最低温度", low, { low = it }, Modifier.weight(1f), allowNegative = true)
-            WeatherNumberField("最高温度", high, { high = it }, Modifier.weight(1f), allowNegative = true)
-        }
-        Button(
-            onClick = {
-                if (draft != null) {
-                    city = draft.city
-                    current = draft.currentC.toString()
-                    low = draft.lowC.toString()
-                    high = draft.highC.toString()
-                    aqi = draft.aqi.toString()
-                    onPushWeather(draft)
-                }
-            },
-            enabled = draft != null && metadata.weatherPushEnabled,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("推送天气到手环")
-        }
-    }
-}
-
-@Composable
-private fun WeatherNumberField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    modifier: Modifier,
-    allowNegative: Boolean = false
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { input ->
-            val number = input.toIntOrNull()
-            if (input.isEmpty() || (allowNegative && input == "-") ||
-                (number != null && (allowNegative || number >= 0))
-            ) {
-                onValueChange(input)
-            }
-        },
-        modifier = modifier,
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = if (allowNegative) KeyboardType.Ascii else KeyboardType.Number)
-    )
 }

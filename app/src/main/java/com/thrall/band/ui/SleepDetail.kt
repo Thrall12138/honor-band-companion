@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,7 +25,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.SleepScoreEstimator
 import com.thrall.band.data.HealthDay
-import com.thrall.band.data.HealthDayWindow
 import com.thrall.band.data.SleepSessionEntity
 import com.thrall.band.data.SleepTimeline
 import com.thrall.band.data.asleepMinutes
@@ -50,17 +50,17 @@ private val sleepClock = DateTimeFormatter.ofPattern("HH:mm")
 private val sleepDateTime = DateTimeFormatter.ofPattern("M月d日 HH:mm")
 
 @Composable
-internal fun SleepDayDetails(day: HealthDay, window: HealthDayWindow) {
+internal fun SleepDayDetails(day: HealthDay, zone: ZoneId) {
     val session = day.sleep
     val timeline = remember(session, day.sleepSegments) { session?.let { sleepTimeline(it, day.sleepSegments) } }
     DetailCard("睡眠分期") {
         if (session == null) {
             Text("当天暂无睡眠记录", style = MaterialTheme.typography.bodyMedium)
         } else if (timeline != null && timeline.segments.isNotEmpty()) {
-            SleepStageTimeline(timeline, session.asleepMinutes, window)
+            SleepStageTimeline(timeline, session.asleepMinutes, zone)
         } else {
             ChartReading("睡眠时长", sleepDuration(session.asleepMinutes), "")
-            timeline?.let { SleepEndpoints(it, window.zone) }
+            timeline?.let { SleepEndpoints(it, zone) }
             Text("暂无睡眠阶段采样", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -93,14 +93,7 @@ internal fun SleepDayDetails(day: HealthDay, window: HealthDayWindow) {
 }
 
 @Composable
-private fun SleepStageTimeline(timeline: SleepTimeline, asleepMinutes: Int, window: HealthDayWindow) {
-    val zone = window.zone
-    val dayLength = window.endSec + 1 - window.startSec
-    val crossesMidnight = timeline.startSec < window.startSec
-    val start = if (crossesMidnight) {
-        minOf(window.date.minusDays(1).atTime(18, 0).atZone(zone).toEpochSecond(), timeline.startSec)
-    } else window.startSec
-    val end = maxOf(start + dayLength, timeline.endSec)
+private fun SleepStageTimeline(timeline: SleepTimeline, asleepMinutes: Int, zone: ZoneId) {
     var cursor by rememberSaveable(timeline.startSec, timeline.endSec, zone.id) { mutableStateOf<Long?>(null) }
     val selected = cursor?.let { time ->
         timeline.segments.firstOrNull { time in it.startEpochSec until (it.startEpochSec + it.durationSec) }
@@ -116,29 +109,28 @@ private fun SleepStageTimeline(timeline: SleepTimeline, asleepMinutes: Int, wind
         )
     }
 
+    val colors = MaterialTheme.colorScheme
     val segments = timeline.segments
     val anchors = remember(segments) { segments.map { it.startEpochSec + it.durationSec / 2 } }
-    val ticks = numericTicks(segments.maxOf { it.durationSec } / 60.0)
-    Text("各阶段时长（分钟）", style = MaterialTheme.typography.bodySmall)
-    val drawStages: androidx.compose.ui.graphics.drawscope.DrawScope.(Float, Float) -> Unit = { width, height ->
+    Canvas(Modifier.fillMaxWidth().height(164.dp)
+        .timelineSelection("睡眠阶段时间轴", cursor, anchors, timeline.startSec, timeline.endSec, { cursor = it })) {
+        val track = size.height / SleepStage.entries.size
+        for (stage in SleepStage.entries) {
+            val y = (stage.ordinal + 0.5f) * track
+            drawLine(colors.outlineVariant, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+        }
         for (segment in segments) {
             val stage = SleepStage.entries[segment.stageCode]
-            val x = width * fractionOfTime(segment.startEpochSec, start, end)
-            val barWidth = width * segment.durationSec / (end - start)
-            val h = (height * segment.durationSec / 60.0 / ticks.last()).toFloat()
-            val tint = stage.color.copy(alpha = if (selected == null || selected == segment) 1f else 0.56f)
-            drawRoundRect(tint, Offset(x, height - h), Size(barWidth.coerceAtLeast(1f), h.coerceAtLeast(1f)),
-                CornerRadius(1.dp.toPx()))
+            val from = size.width * fractionOfTime(segment.startEpochSec, timeline.startSec, timeline.endSec)
+            val to = size.width * fractionOfTime(segment.startEpochSec + segment.durationSec, timeline.startSec, timeline.endSec)
+            val color = stage.color.copy(alpha = if (selected == null || selected == segment) 1f else 0.52f)
+            drawRoundRect(color, Offset(from, track * (stage.ordinal + 0.16f)),
+                Size((to - from).coerceAtLeast(1f), track * 0.68f), CornerRadius(3.dp.toPx()))
         }
-    }
-    if (!crossesMidnight && end == window.endSec + 1) {
-        DayPlot(window, ticks, cursor, { cursor = it }, "睡眠阶段时间轴", anchors, drawStages)
-    } else {
-        val labels = (0..4).map { part ->
-            val second = start + (end - start) * part / 4
-            second to Instant.ofEpochSecond(second).atZone(zone).format(sleepClock)
+        cursor?.let { time ->
+            val x = size.width * fractionOfTime(time, timeline.startSec, timeline.endSec)
+            drawLine(colors.onSurfaceVariant, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
         }
-        TimePlot(start, end, labels, ticks, cursor, { cursor = it }, "跨午夜睡眠时间轴", anchors, drawStages)
     }
     SleepEndpoints(timeline, zone)
 }

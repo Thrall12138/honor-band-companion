@@ -15,9 +15,7 @@ import androidx.core.content.ContextCompat
 import com.thrall.band.ble.BandConnectionManager
 import com.thrall.band.ble.BandSession
 import com.thrall.band.ble.BandTransport
-import com.thrall.band.ble.BandWeatherPusher
 import com.thrall.band.ble.MbbPacket
-import com.thrall.band.ble.WeatherDraft
 import com.thrall.band.ble.protocol.DailyToolsProtocol
 import com.thrall.band.ble.protocol.SettingProtocol
 import com.thrall.band.data.DevicePreferencesStore
@@ -130,8 +128,8 @@ internal class WeatherCoordinator(
         }
     }
 
-    fun save(host: String, auth: QWeatherAuth, city: String, location: Boolean, secret: String, tideStation: String): String? {
-        val error = store.save(host, auth, city, location, secret, tideStation)
+    fun save(host: String, city: String, location: Boolean, secret: String, tideStation: String): String? {
+        val error = store.save(host, city, location, secret, tideStation)
         if (error == null) {
             _state.value = OnlineWeatherState()
             if (preferences.state.value.weatherPushEnabled) request(WeatherTrigger.MANUAL)
@@ -154,26 +152,7 @@ internal class WeatherCoordinator(
         val cached = place?.let { store.cache(config, it) }?.takeIf { age(it) in 0..CACHE_MAX_SEC }
         val data = cached?.let { parseQWeather(it.data, it.place, now()) }
         if (cached != null && data != null) deliver(session, config, cached, data, fahrenheit, sendUnit = false)
-        else sendManualCache(session, sendUnit = false)
         true
-    }
-
-    suspend fun pushManual(draft: WeatherDraft): Boolean {
-        if (!preferences.state.value.weatherPushEnabled || !connection.ensureConnected()) return false
-        val session = connection.session.value ?: return false
-        return deliveryLock.withLock {
-            if (!preferences.state.value.weatherPushEnabled) return@withLock false
-            val ok = BandWeatherPusher.pushWeather(connection.transportFor(session), draft)
-            if (ok && connection.session.value == session) {
-                delivery = null
-                preferences.update {
-                    it.copy(weatherCity = draft.city, weatherPhenomenon = draft.phenomenon, weatherCurC = draft.currentC,
-                        weatherLowC = draft.lowC, weatherHighC = draft.highC, weatherAqi = draft.aqi,
-                        weatherFahrenheit = draft.fahrenheit, weatherUpdatedSec = now())
-                }
-            }
-            ok
-        }
     }
 
     private suspend fun refresh(trigger: WeatherTrigger, session: BandSession?) {
@@ -188,10 +167,9 @@ internal class WeatherCoordinator(
             }
             val config = settings.value
             if (!config.hasCredential) {
-                if (session != null && trigger in setOf(WeatherTrigger.BAND, WeatherTrigger.CONNECT)) {
+                if (session != null && trigger == WeatherTrigger.BAND) {
                     deliveryLock.withLock {
-                        if (preferences.state.value.weatherPushEnabled && !sendManualCache(session) &&
-                            trigger == WeatherTrigger.BAND) sendError(session, 0)
+                        if (stillEnabled(config)) sendError(session, 0)
                     }
                 }
                 if (trigger == WeatherTrigger.MANUAL) _state.value = OnlineWeatherState(message = "请先配置和风天气")
@@ -200,7 +178,7 @@ internal class WeatherCoordinator(
             _state.value = _state.value.copy(busy = true, message = null)
             try {
                 val secret = store.credential(config) ?: throw WeatherIssue("请重新保存和风天气凭据", 0)
-                val client = QWeatherClient(config.host, config.auth, secret)
+                val client = QWeatherClient(config.host, secret)
                 val place = locate(config, client)
                 if (!stillEnabled(config)) return
                 val previous = store.cache(config, place)
@@ -415,15 +393,6 @@ internal class WeatherCoordinator(
     private suspend fun sendPressure(session: BandSession, data: WeatherObservation): Boolean {
         val pressure = data.pressureHundredths ?: return false
         return connection.transportFor(session).sendNoReply(DailyToolsProtocol.weatherPressure(pressure / 100, pressure % 100))
-    }
-
-    private suspend fun sendManualCache(session: BandSession, sendUnit: Boolean = true): Boolean {
-        val state = preferences.state.value
-        if (state.weatherUpdatedSec == 0L || now() - state.weatherUpdatedSec !in 0..CACHE_MAX_SEC) return false
-        return BandWeatherPusher.pushWeather(connection.transportFor(session), WeatherDraft(
-            city = state.weatherCity, phenomenon = state.weatherPhenomenon, currentC = state.weatherCurC,
-            lowC = state.weatherLowC, highC = state.weatherHighC, fahrenheit = state.weatherFahrenheit, aqi = state.weatherAqi
-        ), nowSec = state.weatherUpdatedSec, sendUnit = sendUnit)
     }
 
     private suspend fun sendError(session: BandSession, code: Int) {

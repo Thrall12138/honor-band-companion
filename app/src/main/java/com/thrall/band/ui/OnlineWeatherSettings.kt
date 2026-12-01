@@ -29,15 +29,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.thrall.band.data.DeviceMetadataUiState
-import com.thrall.band.weather.QWeatherAuth
-import kotlin.math.roundToInt
 
 @Composable
-internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: MainViewModel, openManual: () -> Unit) {
+internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: MainViewModel, openGuide: () -> Unit) {
     val config by viewModel.weatherSettings.collectAsState()
     val online by viewModel.onlineWeather.collectAsState()
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     var editing by remember { mutableStateOf(false) }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) viewModel.checkWeatherAfterLocationPermission()
@@ -59,7 +56,7 @@ internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: M
         SettingDivider()
         SettingLink(
             if (online.busy) "正在更新天气" else "立即更新",
-            enabled = metadata.weatherPushEnabled && !online.busy
+            enabled = metadata.weatherPushEnabled && config.hasCredential && !online.busy
         ) {
             if (config.usePhoneLocation) requestLocationIfNeeded()
             viewModel.updateOnlineWeather()
@@ -68,21 +65,11 @@ internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: M
         SettingChoice("°C", !metadata.weatherFahrenheit, metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(false) }
         SettingChoice("°F", metadata.weatherFahrenheit, metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(true) }
         SettingDivider()
-        SettingLink("填写并推送天气", enabled = metadata.weatherPushEnabled, onClick = openManual)
+        SettingLink("和风天气配置教程", onClick = openGuide)
     }
-    val weather = online.observation
-    if (weather != null) {
-        val temperature = if (metadata.weatherFahrenheit) (weather.celsius * 1.8 + 32).roundToInt() else weather.celsius
-        val unit = if (metadata.weatherFahrenheit) "°F" else "°C"
-        Text("${online.city.orEmpty()}  $temperature$unit", style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = { uriHandler.openUri("https://www.qweather.com") }) { Text("天气服务由和风天气提供") }
-        weather.airAttributions.distinct().forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-    }
-    online.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
 
     if (editing) {
         var host by remember(config) { mutableStateOf(config.host) }
-        var auth by remember(config) { mutableStateOf(config.auth) }
         var city by remember(config) { mutableStateOf(config.city) }
         var station by remember(config) { mutableStateOf(config.tideStation) }
         var useLocation by remember(config) { mutableStateOf(config.usePhoneLocation) }
@@ -97,11 +84,9 @@ internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: M
                     OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), label = { Text("API Host") },
                         placeholder = { Text("项目专属域名") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                    SettingChoice("API Key", auth == QWeatherAuth.API_KEY, true) { auth = QWeatherAuth.API_KEY }
-                    SettingChoice("JWT Token", auth == QWeatherAuth.JWT, true) { auth = QWeatherAuth.JWT }
                     OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(),
-                        label = { Text(if (auth == QWeatherAuth.JWT) "JWT Token" else "API Key") },
-                        placeholder = { if (config.hasCredential && config.auth == auth) Text("已保存，留空继续使用") },
+                        label = { Text("API Key") },
+                        placeholder = { if (config.hasCredential) Text("已保存，留空继续使用") },
                         singleLine = true, visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                     SettingToggle("使用手机位置", useLocation, onChange = { useLocation = it })
@@ -115,7 +100,7 @@ internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: M
             confirmButton = {
                 TextButton(enabled = !saving, onClick = {
                     saving = true
-                    viewModel.saveOnlineWeather(host, auth, city, useLocation, secret, station) { result ->
+                    viewModel.saveOnlineWeather(host, city, useLocation, secret, station) { result ->
                         saving = false
                         error = result
                         if (result == null) {
@@ -128,5 +113,26 @@ internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: M
             },
             dismissButton = { TextButton(enabled = !saving, onClick = { editing = false }) { Text("取消") } }
         )
+    }
+}
+
+@Composable
+internal fun QWeatherSetupGuide() {
+    val uriHandler = LocalUriHandler.current
+    DetailCard("申请 API Key") {
+        Text("登录和风天气控制台，在「项目管理」创建或打开项目。在项目的「凭据设置」点击创建凭据，选择 API KEY，填写名称并创建。")
+        Text("在控制台「设置」找到你的 API Host，并复制刚创建的 API Key。")
+        TextButton(onClick = { uriHandler.openUri("https://id.qweather.com/") }) { Text("打开和风天气控制台") }
+    }
+    DetailCard("允许天气接口") {
+        Text("在项目凭据的「API 限制」中选择「指定 API」，勾选 GeoAPI、空气质量、时光机、天气预报。")
+        Text("使用潮汐推送时，另外勾选「海洋」。")
+        TextButton(onClick = { uriHandler.openUri("https://dev.qweather.com/docs/best-practices/security-guidelines/#设置api限制") }) {
+            Text("查看和风 API 限制说明")
+        }
+    }
+    DetailCard("在「环」中填写") {
+        Text("返回「天气推送 → 和风天气设置」，填写 API Host 和 API Key。选择手机位置或输入城市名称，保存后开启天气推送。")
+        TextButton(onClick = { uriHandler.openUri("https://www.qweather.com/") }) { Text("天气服务由和风天气提供") }
     }
 }

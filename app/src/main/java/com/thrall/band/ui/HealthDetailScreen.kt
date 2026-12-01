@@ -128,7 +128,7 @@ internal fun HealthDetailScreen(
             HealthMetric.BODY_ENERGY -> MinuteReadings(day, window, BODY_ENERGY_METRIC, 0..100,
                 "身体能量曲线", "分", HealthTeal, 100.0)
             HealthMetric.HRV -> HrvDetails(day.hrv, window)
-            HealthMetric.SLEEP -> SleepDayDetails(day, window)
+            HealthMetric.SLEEP -> SleepDayDetails(day, zone)
             HealthMetric.WORKOUT -> {
                 val bars = remember(day.workouts, window) {
                     window.bars(1800) { start, end -> day.workouts.count { it.startEpochSec in start until end }.toDouble() }

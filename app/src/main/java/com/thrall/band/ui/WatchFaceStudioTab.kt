@@ -487,7 +487,7 @@ private fun WidgetControls(
     }
 }
 
-private data class PreviewTarget(val metric: WatchFaceMetric?, val rect: RectSpec)
+private data class PreviewTarget(val metric: WatchFaceMetric?, val rect: RectSpec, val visible: RectSpec = rect)
 
 @Composable
 private fun WatchPreview(
@@ -515,10 +515,13 @@ private fun WatchPreview(
     val targets = buildList {
         add(PreviewTarget(null, spec.timeRect))
         for (metric in WatchFaceMetric.entries) {
-            if (metric in enabledMetrics) add(PreviewTarget(metric, spec.widget(metric).rect))
+            if (metric in enabledMetrics) {
+                val rect = widgets.componentBounds(metric, spec.widget(metric).rect)
+                add(PreviewTarget(metric, rect, widgets.previewBounds(metric, rect)))
+            }
         }
     }
-    val selectedRect = targets.firstOrNull { it.metric == selected }?.rect ?: spec.timeRect
+    val selectedRect = targets.firstOrNull { it.metric == selected }?.visible ?: spec.timeRect
     val shape = RoundedCornerShape(22.dp)
     Box(
         modifier = modifier
@@ -570,7 +573,8 @@ private fun Modifier.dragPreviewRect(
             val scaleY = height.toFloat() / size.height.coerceAtLeast(1)
             val touchX = down.position.x * scaleX
             val touchY = down.position.y * scaleY
-            val target = currentTargets.lastOrNull { (_, rect) ->
+            val target = currentTargets.lastOrNull { target ->
+                val rect = target.visible
                 touchX >= rect.x && touchX < rect.x + rect.width &&
                     touchY >= rect.y && touchY < rect.y + rect.height
             } ?: return@awaitEachGesture

@@ -14,6 +14,7 @@ import kotlin.math.sin
 
 internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface: Typeface) {
     private val metrics = WatchFaceMetric.entries.filter { spec.widget(it).enabled }
+    private val canvasWidth = spec.widthPx
     private val height = min(WatchFaceMetric.STEPS.defaultRect(spec.widthPx, spec.heightPx).height, spec.widthPx / 8)
         .coerceAtLeast(1)
     private val iconSize = (height - 6).coerceAtLeast(1)
@@ -35,9 +36,29 @@ internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface
     }
     private val digitWidth = ceil(('0'..'9').maxOf { text.measureText(it.toString()) }).toInt() + 1
 
+    fun componentBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {
+        val binding = metric.binding
+        val number = binding.maximumDigits * digitWidth + if (metric == WatchFaceMetric.WEATHER) textWidth("-") else 0
+        val placeholder = if (binding.placeholder) textWidth("--") else 0
+        val width = widgetWidth(binding, maxOf(number, placeholder)).coerceAtMost(canvasWidth)
+        return rect.copy(x = rect.x.coerceIn(0, canvasWidth - width), width = width)
+    }
+
+    fun previewBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {
+        val binding = metric.binding
+        val width = widgetWidth(binding, binding.sampleNumber.sumOf(::characterWidth))
+        return rect.copy(width = minOf(rect.width, width))
+    }
+
+    private fun characterWidth(character: Char) = if (character == '-') textWidth("-") else digitWidth
+
+    private fun widgetWidth(binding: WidgetBinding, numberWidth: Int): Int =
+        iconSize + (if (numberWidth > 0) 2 + numberWidth else 0) +
+            (binding.suffix?.let { 2 + textWidth(it) } ?: 0)
+
     fun drawPreview(canvas: Canvas, spec: MagicWfProjectSpec) {
         for (metric in metrics) {
-            val rect = spec.widget(metric).rect
+            val rect = componentBounds(metric, spec.widget(metric).rect)
             val binding = metric.binding
             canvas.save()
             canvas.translate(rect.x.toFloat(), rect.y.toFloat())
@@ -48,8 +69,9 @@ internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface
             canvas.restore()
             var x = iconSize + 2f
             for (digit in binding.sampleNumber) {
-                drawText(canvas, digit.toString(), x, digitWidth)
-                x += digitWidth
+                val width = characterWidth(digit)
+                drawText(canvas, digit.toString(), x, width)
+                x += width
             }
             binding.suffix?.let { drawText(canvas, it, x + 2, textWidth(it)) }
             canvas.restore()

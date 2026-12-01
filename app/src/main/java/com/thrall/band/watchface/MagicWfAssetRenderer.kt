@@ -143,8 +143,11 @@ class MagicWfAssetRenderer(private val context: Context, private val assetStore:
                 (h * previewScale).roundToInt().coerceAtLeast(1), true
             )
             if (thumbnail !== preview) bitmaps.add(thumbnail)
+            val widgetLayout = spec.copy(widgets = spec.widgets.mapValues { (metric, widget) ->
+                if (widget.enabled) widget.copy(rect = widgets.componentBounds(metric, widget.rect)) else widget
+            })
             val assets = MagicWfCompiledAssets(
-                spec, thumbnail.asMagicWfBitmap(), bg.asMagicWfBitmap(), fg?.asMagicWfBitmap(),
+                widgetLayout, thumbnail.asMagicWfBitmap(), bg.asMagicWfBitmap(), fg?.asMagicWfBitmap(),
                 glyphBitmaps.take(10).map { it.asMagicWfBitmap() }, glyphBitmaps.last().asMagicWfBitmap(),
                 editorScreenWidthPx = context.resources.displayMetrics.widthPixels,
                 widgets = widgets.renderAssets()
