@@ -94,7 +94,7 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
     private val _session = MutableStateFlow<BandSession?>(null)
     internal val session = _session.asStateFlow()
-    private val _target = MutableStateFlow(preferences.getString(TARGET_ADDRESS, null))
+    private val _target = MutableStateFlow(normalizeBandAddressOrNull(preferences.getString(TARGET_ADDRESS, null)))
     internal val target = _target.asStateFlow()
     private val _pairedBands = MutableStateFlow<List<PairedBand>>(emptyList())
     val pairedBands = _pairedBands.asStateFlow()
@@ -159,14 +159,14 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     internal fun onBondState(address: String?, bonded: Boolean) {
         scope.launch {
             refreshPairedBands()
-            if (address == null) return@launch
-            if (!bonded && address.equals(_target.value, ignoreCase = true)) {
+            val normalized = normalizeBandAddressOrNull(address) ?: return@launch
+            if (!bonded && normalized == _target.value) {
                 cancelRound()
                 releaseLink()
                 _connectionState.value = ConnectionState.BAND_NOT_FOUND
                 Log.i(TAG, "BAND_TARGET_UNPAIRED")
             } else if (bonded) {
-                onAclConnected(address)
+                onAclConnected(normalized)
             }
         }
     }
@@ -177,12 +177,14 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     }
 
     internal suspend fun selectBand(address: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        val normalized = normalizeBandAddressOrNull(address) ?: return@withContext false
         val paired = readPairedDevices()?.keys.orEmpty()
-        val selected = paired.firstOrNull { it.address.equals(address, ignoreCase = true) } ?: return@withContext false
-        if (!selected.address.equals(_target.value, ignoreCase = true)) {
+        val selected = paired.firstOrNull { normalizeBandAddress(it.address) == normalized } ?: return@withContext false
+        val canonical = normalizeBandAddress(selected.address)
+        if (canonical != _target.value) {
             cancelRound()
             releaseLink()
-            saveTarget(selected.address)
+            saveTarget(canonical)
             _connectionState.value = ConnectionState.DISCONNECTED
             Log.i(TAG, "BAND_TARGET_CHANGED")
         }
@@ -191,8 +193,9 @@ class BandConnectionManager(private val context: Context) : BandTransport {
     }
 
     private fun saveTarget(address: String) {
-        preferences.edit().putString(TARGET_ADDRESS, address).apply()
-        _target.value = address
+        val normalized = normalizeBandAddress(address)
+        preferences.edit().putString(TARGET_ADDRESS, normalized).apply()
+        _target.value = normalized
     }
 
     private fun hasPermission(): Boolean =
@@ -206,9 +209,9 @@ class BandConnectionManager(private val context: Context) : BandTransport {
         val adapter = adapter() ?: return emptyMap()
         return try {
             adapter.bondedDevices.mapNotNull { device ->
-                val address = device.address
+                val address = normalizeBandAddress(device.address)
                 val name = device.name
-                if (address.equals(_target.value, ignoreCase = true)) {
+                if (address == _target.value) {
                     PairedBand(address, name ?: "荣耀手环 11 Pro") to device
                 } else {
                     name?.takeIf(::isSupportedBandName)?.let { PairedBand(address, it) to device }

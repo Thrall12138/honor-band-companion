@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.thrall.band.BandCompanionApp
 import com.thrall.band.ble.ConnectionState
+import com.thrall.band.ble.normalizeBandAddressOrNull
 import com.thrall.band.ble.protocol.AlarmListRead
 import com.thrall.band.ble.protocol.BandAlarm
 import com.thrall.band.ble.protocol.MagicWfInfoParsed
@@ -170,8 +171,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTargetBand(address: String) {
         viewModelScope.launch {
-            val changed = address != app.connectionManager.target.value
-            if (!app.connectionManager.selectBand(address)) {
+            val normalized = normalizeBandAddressOrNull(address) ?: return@launch
+            val changed = normalized != app.connectionManager.target.value
+            if (!app.connectionManager.selectBand(normalized)) {
                 _actionMessage.value = "该手环已不在系统配对列表中"
             } else if (changed) {
                 _selectedWorkoutId.value = null
@@ -546,18 +548,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportHealthBackupJson(uri: Uri) =
-        exportHealthData(uri, "已导出健康数据备份", repository::buildOfflineBackupJson)
+        exportHealthData(uri, "已导出健康数据备份", repository::writeOfflineBackupJson)
 
     fun exportDailySummaryCsv(uri: Uri) =
-        exportHealthData(uri, "已导出每日汇总 CSV", repository::buildDailySummaryCsv)
+        exportHealthData(uri, "已导出每日汇总 CSV", repository::writeDailySummaryCsv)
 
-    private fun exportHealthData(uri: Uri, successMessage: String, build: suspend () -> String) {
+    private fun exportHealthData(uri: Uri, successMessage: String, write: suspend (Appendable) -> Unit) {
         viewModelScope.launch {
             _actionMessage.value = try {
                 withContext(Dispatchers.IO) {
-                    val bytes = build().toByteArray(Charsets.UTF_8)
                     val stream = checkNotNull(app.contentResolver.openOutputStream(uri))
-                    stream.use { it.write(bytes) }
+                    java.io.BufferedWriter(java.io.OutputStreamWriter(stream, Charsets.UTF_8), 32 * 1024).use { writer ->
+                        write(writer)
+                        writer.flush()
+                    }
                 }
                 successMessage
             } catch (cancelled: CancellationException) {
@@ -569,24 +573,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun restoreHealthBackup(uri: Uri) {
-        if (_restoringBackup.value) return
-        _restoringBackup.value = true
+        if (!_restoringBackup.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
             try {
                 val added = withContext(Dispatchers.IO) {
                     val stream = checkNotNull(app.contentResolver.openInputStream(uri))
-                    val contents = stream.use {
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        var count = it.read(buffer)
-                        while (count != -1) {
-                            require(output.size() <= HealthDataImporter.MAX_BACKUP_BYTES - count)
-                            output.write(buffer, 0, count)
-                            count = it.read(buffer)
-                        }
-                        output.toString(Charsets.UTF_8.name())
-                    }
-                    HealthDataImporter.restore(repository.currentHealthDatabase(), HealthDataImporter.parse(contents))
+                    stream.use { HealthDataImporter.restore(repository.currentHealthDatabase(), it) }
                 }
                 _actionMessage.value = if (added == 0) "没有新记录需要恢复" else "已恢复 ${added} 条记录"
             } catch (cancelled: CancellationException) {

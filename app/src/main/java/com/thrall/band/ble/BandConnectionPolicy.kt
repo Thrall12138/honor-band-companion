@@ -16,11 +16,22 @@ internal enum class BandConnectReason(val delaysMs: List<Long>, val expedites: B
     OPERATION(listOf(0))
 }
 
-internal fun resolveBandTarget(saved: String?, paired: Collection<PairedBand>): PairedBand? =
-    if (saved == null) paired.singleOrNull() else paired.firstOrNull { it.address.equals(saved, ignoreCase = true) }
+internal fun normalizeBandAddress(address: String): String = address.trim().uppercase(Locale.ROOT)
 
-internal fun eligibleAclTarget(address: String?, saved: String?, paired: Collection<PairedBand>): Boolean =
-    address != null && resolveBandTarget(saved, paired)?.address.equals(address, ignoreCase = true)
+internal fun normalizeBandAddressOrNull(address: String?): String? =
+    address?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.ROOT)
+
+internal fun resolveBandTarget(saved: String?, paired: Collection<PairedBand>): PairedBand? {
+    val normalizedSaved = normalizeBandAddressOrNull(saved)
+    return if (normalizedSaved == null) paired.singleOrNull()
+    else paired.firstOrNull { normalizeBandAddress(it.address) == normalizedSaved }
+}
+
+internal fun eligibleAclTarget(address: String?, saved: String?, paired: Collection<PairedBand>): Boolean {
+    val normalizedAddress = normalizeBandAddressOrNull(address) ?: return false
+    val targetAddress = resolveBandTarget(saved, paired)?.address?.let(::normalizeBandAddress) ?: return false
+    return targetAddress == normalizedAddress
+}
 
 internal fun isSupportedBandName(name: String): Boolean {
     val normalized = name.lowercase(Locale.ROOT).filterNot { it.isWhitespace() || it == '_' || it == '-' }

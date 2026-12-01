@@ -5,8 +5,11 @@ import com.thrall.band.ble.PairedBand
 import com.thrall.band.ble.TlvBuilder
 import com.thrall.band.ble.eligibleAclTarget
 import com.thrall.band.ble.isSupportedBandName
+import com.thrall.band.ble.normalizeBandAddress
+import com.thrall.band.ble.normalizeBandAddressOrNull
 import com.thrall.band.ble.protocol.SettingProtocol
 import com.thrall.band.ble.resolveBandTarget
+import com.thrall.band.data.resolveProfileDatabaseName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -51,5 +54,25 @@ class BandConnectionPolicyTest {
         assertNull(SettingProtocol.parseLinkNegotiate(
             TlvBuilder().putByte(1, 2).putU16BE(2, 1018).putU16BE(3, 0).toByteArray()
         ))
+    }
+
+    @Test
+    fun addressesNormalizeConsistentlyAcrossTargetSelectionAndProfileDatabases() {
+        assertEquals("AA:BB:CC:DD:EE:FF", normalizeBandAddress("  aa:bb:cc:dd:ee:ff "))
+        assertNull(normalizeBandAddressOrNull("   "))
+        assertNull(normalizeBandAddressOrNull(null))
+        assertEquals("AA:00:00:00:00:01", normalizeBandAddressOrNull(" aa:00:00:00:00:01 "))
+
+        assertEquals(first, resolveBandTarget("  aa:00:00:00:00:01 ", listOf(first, second)))
+        assertTrue(eligibleAclTarget(" aa:00:00:00:00:01 ", "AA:00:00:00:00:01", listOf(first, second)))
+
+        assertEquals(
+            "band_health_AABBCCDDEEFF.db",
+            resolveProfileDatabaseName("AA:BB:CC:DD:EE:FF", listOf("honor_band_companion.db"))
+        )
+        assertEquals(
+            "band_health_aabbccddeeff.db",
+            resolveProfileDatabaseName("AA:BB:CC:DD:EE:FF", listOf("band_health_aabbccddeeff.db"))
+        )
     }
 }

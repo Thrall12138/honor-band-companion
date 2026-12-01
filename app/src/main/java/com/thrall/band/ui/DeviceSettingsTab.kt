@@ -46,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.PairedBand
+import com.thrall.band.ble.normalizeBandAddress
+import com.thrall.band.ble.normalizeBandAddressOrNull
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.ui.theme.HealthGreen
 import com.thrall.band.ui.theme.HealthTeal
@@ -163,6 +165,7 @@ private fun DeviceConnectionCard(
     onSelect: (String) -> Unit
 ) {
     var choosing by rememberSaveable { mutableStateOf(false) }
+    val normalizedTarget = normalizeBandAddressOrNull(targetAddress)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -196,7 +199,7 @@ private fun DeviceConnectionCard(
                     Text(if (isSyncing) "同步中" else if (state == ConnectionState.READY) "同步" else "连接")
                 }
             }
-            if (paired.isNotEmpty() && (paired.size > 1 || paired.none { it.address == targetAddress })) {
+            if (paired.isNotEmpty() && (paired.size > 1 || paired.none { normalizeBandAddress(it.address) == normalizedTarget })) {
                 SettingLink("选择已配对手环") { choosing = true }
             }
             if (isSyncing) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -209,9 +212,10 @@ private fun DeviceConnectionCard(
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     paired.forEach { band ->
-                        SettingChoice("${band.name} · ${band.address.takeLast(5)}", band.address == targetAddress) {
+                        val bandAddress = normalizeBandAddress(band.address)
+                        SettingChoice("${band.name} · ${bandAddress.takeLast(5)}", bandAddress == normalizedTarget) {
                             choosing = false
-                            onSelect(band.address)
+                            onSelect(bandAddress)
                         }
                     }
                 }

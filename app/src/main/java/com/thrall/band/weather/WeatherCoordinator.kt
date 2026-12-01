@@ -33,8 +33,15 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.math.abs
+
+internal class OnceGuard {
+    private val acquired = AtomicBoolean(false)
+
+    fun tryAcquire(): Boolean = acquired.compareAndSet(false, true)
+}
 
 internal enum class WeatherTrigger { CONNECT, BAND, PAGE, ENABLE, POWER, MANUAL, PRESSURE }
 internal data class OnlineWeatherState(
@@ -74,9 +81,13 @@ internal class WeatherCoordinator(
     private var delivery: Delivery? = null
     private var failedFetch: Triple<Long, Long, String>? = null
     private var previousDayAttempt: Triple<Long, WeatherPlace, LocalDate>? = null
+    private val startGuard = OnceGuard()
     @Volatile var foreground = false
 
+    internal fun markStarted(): Boolean = startGuard.tryAcquire()
+
     fun start() {
+        if (!markStarted()) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == POWER_ACTION && intent.hasExtra("isSleep") &&

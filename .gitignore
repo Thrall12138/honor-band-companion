@@ -11,6 +11,8 @@ keystore.properties
 *.aab
 *.ap_
 *.dex
+*.hprof
+hs_err_pid*.log
 .gradle/
 .kotlin/
 build/

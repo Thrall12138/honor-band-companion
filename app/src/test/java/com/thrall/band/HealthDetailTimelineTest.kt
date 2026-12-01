@@ -12,6 +12,7 @@ import com.thrall.band.ui.HealthPeriod
 import com.thrall.band.ui.activityTimeBuckets
 import com.thrall.band.ui.chartTime
 import com.thrall.band.ui.formatActivityCalories
+import com.thrall.band.ui.formatWorkoutStart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -73,5 +74,12 @@ class HealthDetailTimelineTest {
         val shorter = session.copy(sessionDaySec = midnight + 3600, sleepEndSec = midnight + 3600, lightMinutes = 10)
         assertEquals(session, listOf(shorter, session).mainSleepsByWakeDay(zone)[wakeDate])
         assertEquals(wakeDate, HealthPeriod.WEEK.window(wakeDate.plusDays(4)).start)
+    }
+
+    @Test
+    fun workoutStartFormatsAccordingToSuppliedZoneId() {
+        val epochSec = java.time.Instant.parse("2026-11-30T18:15:00Z").epochSecond
+        assertEquals("12-01 02:15", formatWorkoutStart(epochSec, ZoneId.of("Asia/Shanghai")))
+        assertEquals("11-30 13:15", formatWorkoutStart(epochSec, ZoneId.of("America/New_York")))
     }
 }

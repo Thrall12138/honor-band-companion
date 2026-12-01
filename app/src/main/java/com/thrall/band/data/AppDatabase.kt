@@ -114,13 +114,13 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""
-                    CREATE TABLE band_sync_cursors (
+                    CREATE TABLE IF NOT EXISTS band_sync_cursors (
                         deviceKey TEXT NOT NULL, dataset TEXT NOT NULL, confirmedThrough INTEGER NOT NULL,
                         PRIMARY KEY(deviceKey, dataset)
                     )
                 """.trimIndent())
                 db.execSQL("""
-                    CREATE TABLE workout_recovery_hr (
+                    CREATE TABLE IF NOT EXISTS workout_recovery_hr (
                         recordId INTEGER NOT NULL, startEpochSec INTEGER NOT NULL, endEpochSec INTEGER NOT NULL,
                         oneMinute INTEGER NOT NULL, twoMinutes INTEGER NOT NULL,
                         PRIMARY KEY(recordId, startEpochSec)

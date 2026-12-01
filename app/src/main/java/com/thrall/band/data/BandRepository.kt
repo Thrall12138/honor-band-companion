@@ -163,31 +163,32 @@ class BandRepository internal constructor(
         }
     }
 
-    suspend fun buildOfflineBackupJson(): String {
+    suspend fun writeOfflineBackupJson(writer: Appendable) {
         val database = currentHealthDatabase()
         val dao = database.bandDao()
         val metadata = metadataState.value
-        return database.withTransaction {
-            HealthDataExporter.toJson(OfflineHealthBackup(
+        database.withTransaction {
+            HealthDataExporter.writeJson(
+                writer = writer,
                 exportedAtEpochSec = System.currentTimeMillis() / 1_000L,
                 model = metadata.model,
                 firmwareVersion = metadata.firmwareVersion,
-                dailySummaries = dao.getAllDailySummaries(),
-                sleepSessions = dao.getAllSleepSessions(),
-                hrvSamples = dao.getAllHrvSamples(),
-                workouts = dao.getAllWorkouts(),
-                minuteSamples = dao.getAllMinuteSamples(),
-                sleepSegments = dao.getAllSleepSegments(),
-                intensityStates = dao.getAllIntensityStates(),
-                workoutPaces = dao.getAllWorkoutPaces(),
-                workoutDetailPoints = dao.getAllWorkoutDetailPoints(),
-                workoutRecovery = dao.getAllWorkoutRecovery()
-            ))
+                dao = dao
+            )
         }
     }
 
-    suspend fun buildDailySummaryCsv(): String =
-        HealthDataExporter.dailySummariesToCsv(currentHealthDatabase().bandDao().getAllDailySummaries())
+    suspend fun writeDailySummaryCsv(writer: Appendable) {
+        val database = currentHealthDatabase()
+        val dao = database.bandDao()
+        database.withTransaction {
+            HealthDataExporter.writeDailySummariesCsv(writer, dao)
+        }
+    }
+
+    suspend fun buildOfflineBackupJson(): String = buildString { writeOfflineBackupJson(this) }
+
+    suspend fun buildDailySummaryCsv(): String = buildString { writeDailySummaryCsv(this) }
 
     suspend fun stopFindPhoneRing(): Boolean = dailyToolsBridge.stopFindPhoneRinging()
 

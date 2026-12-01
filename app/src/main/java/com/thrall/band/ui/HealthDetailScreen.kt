@@ -50,10 +50,10 @@ import com.thrall.band.ui.theme.HealthBlue
 import com.thrall.band.ui.theme.HealthHeartCoral
 import com.thrall.band.ui.theme.HealthOrange
 import com.thrall.band.ui.theme.HealthTeal
-import java.text.SimpleDateFormat
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.Date
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
@@ -205,6 +205,11 @@ private fun HrvDetails(samples: List<HrvSampleEntity>, window: HealthDayWindow) 
     }
 }
 
+private val workoutDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
+
+internal fun formatWorkoutStart(epochSec: Long, zone: ZoneId): String =
+    Instant.ofEpochSecond(epochSec).atZone(zone).format(workoutDateFormatter)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkoutHistorySection(
@@ -218,7 +223,6 @@ private fun WorkoutHistorySection(
     onRefreshWorkoutDetail: (Int) -> Unit
 ) {
     val activeId = selectedWorkoutId ?: workouts.firstOrNull()?.recordId
-    val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -236,7 +240,7 @@ private fun WorkoutHistorySection(
             for (workout in workouts) {
                 key(workout.recordId) {
                     val selected = workout.recordId == activeId
-                    val date = dateFormat.format(Date(workout.startEpochSec * 1000L))
+                    val date = formatWorkoutStart(workout.startEpochSec, window.zone)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
