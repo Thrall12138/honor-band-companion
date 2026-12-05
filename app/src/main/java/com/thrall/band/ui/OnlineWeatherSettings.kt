@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -24,11 +25,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.thrall.band.data.DeviceMetadataUiState
+import kotlin.math.roundToInt
 
 @Composable
 internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: MainViewModel, openGuide: () -> Unit) {
@@ -60,6 +65,25 @@ internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: M
         ) {
             if (config.usePhoneLocation) requestLocationIfNeeded()
             viewModel.updateOnlineWeather()
+        }
+        if (metadata.weatherPushEnabled && (online.city != null || online.message != null)) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val temperature = online.observation?.celsius?.let {
+                    if (metadata.weatherFahrenheit) "${(it * 1.8 + 32).roundToInt()} °F" else "$it °C"
+                }
+                online.city?.let { city ->
+                    Text(listOfNotNull(city, temperature).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                }
+                online.message?.let { message ->
+                    Text(message, style = MaterialTheme.typography.bodyMedium, color = if (online.warning) {
+                        MaterialTheme.colorScheme.error
+                    } else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         SettingDivider()
         SettingChoice("°C", !metadata.weatherFahrenheit, metadata.weatherPushEnabled) { viewModel.setTemperatureUnit(false) }

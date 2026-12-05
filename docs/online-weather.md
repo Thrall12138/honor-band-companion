@@ -6,8 +6,8 @@
 
 1. 在「设备 → 天气推送 → 和风天气设置」输入和风控制台的 API Host 和 API Key。申请步骤和接口清单见天气推送页底部的「和风天气配置教程」。[和风天气身份认证](https://dev.qweather.com/docs/configuration/authentication/)
 2. 在项目凭据的「API 限制」中选择「指定 API」，勾选 **GeoAPI、空气质量、时光机、天气预报**。使用潮汐推送时，另外勾选「海洋」。[和风 API 限制说明](https://dev.qweather.com/docs/best-practices/security-guidelines/#设置api限制)
-3. 输入城市名称或 Location ID，也可以选择手机大致位置。在后台更新时，手机定位模式会沿用上一次在前台取得的位置。固定城市模式直接查询所选城市。沿海地区可以选填潮汐站 Location ID。[城市搜索](https://dev.qweather.com/docs/api/geoapi/city-lookup/) · [潮汐](https://dev.qweather.com/docs/api/ocean/tide/)
-4. 保存后在开启推送时立即检查天气。「立即更新」可主动请求新数据。普通触发优先复用 30 分钟内的缓存。取数失败时，同一地点的缓存最多可回用 6 小时。
+3. 输入城市名称或 Location ID，也可以选择手机大致位置。已有位置时，手环刷新和气压请求只查看系统近 15 分钟内的最近位置，位移达到 0.05° 时查询新城市。定位关闭、缺少权限或暂时取不到位置时沿用上次位置。首次使用且无可用位置时向手环报告相应错误。前台主动定位最多等待 5 秒，失败后普通触发冷却 120 秒。固定城市模式直接查询所选城市。沿海地区可以选填潮汐站 Location ID。[城市搜索](https://dev.qweather.com/docs/api/geoapi/city-lookup/) · [潮汐](https://dev.qweather.com/docs/api/ocean/tide/)
+4. 保存配置并开启推送后会立即检查天气。手机端「立即更新」始终请求新数据。普通触发优先复用 30 分钟内的缓存，未来逐时缺项或今天起 7 天缺项时会检查更新。联网失败时，同地点的实况缓存最多回用 6 小时。和风只返回新实况时，缺失的逐时或逐日分节可沿用同地点 6 小时内的有效缓存，分节保留原始取数时间。
 
 凭据在设备上由 Android Keystore 加密。HTTPS 请求限定在配置的和风项目域名，认证字段走请求标头。天气请求携带所选地理信息，健康记录留在本地。
 
@@ -16,9 +16,9 @@
 | 入口 | 行为 |
 | --- | --- |
 | 连接成功及重连成功 | 完成会话校时和初始化后，在前台或后台尝试刷新。 |
-| 手环主动请求 `0F 04` | 识别 `PUSH=1` 和 `DETAILED=2`，进入同一刷新流程。 |
+| 手环主动请求 `0F 04` | 识别 `PUSH=1` 和 `DETAILED=2`。完整缓存满 60 秒即联网更新，60 秒内连续请求复用本轮取数。同一会话在取数阶段的请求合并，进入发送阶段后到达的新请求会再次实际下发天气或错误码。手机端 5 秒发送防抖不拦截手环请求。 |
 | 从设备页进入天气推送 | 检查缓存和刷新条件。已停留在该页时，页面恢复不会重复触发。 |
-| 天气推送开启或关闭 | 开启时检查位置，处于定位模式时要求粗略位置权限及系统定位开关。关闭时向手环发送错误码 2，重连后可以补发。 |
+| 天气推送开启或关闭 | 开启时检查位置，手机位置模式首次定位需要粗略位置权限和系统定位。关闭时向手环发送错误码 2，重连后可以补发。 |
 | 荣耀系统退出睡眠 | 监听受 `com.hihonor.powergenie.receiverPermission` 保护的 `hihonor.intent.action.PG_USER_MODE`，在 `isSleep=false` 时检查天气。该入口依赖设备系统广播。 |
 | 修改显示单位 | 用 `0F 05` 更新单位。已有缓存可以重发，同一路径无需再次联网。 |
 
@@ -26,14 +26,19 @@
 
 | 命令 | 数据 |
 | --- | --- |
-| `0F 02/06/0A/09` | 读取实况、扩展和预报能力，声明准备发送的预报能力。 |
+| `0F 02/06/0A` | 分别读取实况、扩展和预报能力，每项等待 3.5 秒。同一会话复用已确认的能力，超时或无效的项目在下次推送时重查。 |
+| `0F 09` | 完整预报的声明默认置位 `01`。收到设备的天文能力字段且潮汐列表非空时另置位 `02`，位图为 `03`。 |
 | `0F 01` | 天气现象、风向和风级、PM2.5、最低与最高温、城市、当前温度、摄氏数据单位、AQI、发布时间和来源。 |
-| `0F 08` | 从地点当前整点组装最多 24 个逐时条目，供手环选取 6 格显示。逐日组装今天起 7 天，并用同地点的缓存或和风时光机补入昨天。「环」将缺失的天文时间写为四字节零值。 |
+| `0F 08` | 只发送连续 24 小时和昨天至未来第 6 天共 8 日的完整预报，含命令头共 696 字节。优先取地点当前整点后的第 1 至第 24 个整点。跨整点缓存只剩后续 23 个连续整点时，用当前整点的缓存条目或实况补齐第一项。日出、日落等字段按设备能力填充，缺失时间写为四字节零值。 |
 | `0F 03` | 手环请求时发送和风提供的海平面气压。 |
 | `0F 0B` | 有指定潮汐站及可用数据时，尝试发送站名、高低潮时间和潮高。手环固件对该附包的接受情况需实测。 |
 | `0F 0C` | 关闭、定位权限、位置和网络错误。设备明确返回不支持时尝试旧 `0F 07`。 |
 
 天气包的温度始终使用摄氏值，负温度按有符号字节写入。空气质量使用服务返回的地区口径，优先选中国大陆 AQI `cn-mee`。来源缺失时相应 TLV 为空。和风预报按地点当地日历分天，时间使用 Unix 秒。[和风实时天气](https://dev.qweather.com/en/docs/api/weather/weather-current/) · [逐小时预报](https://dev.qweather.com/en/docs/api/weather/weather-hourly-forecast/) · [每日预报](https://dev.qweather.com/en/docs/api/weather/weather-daily-forecast/) · [空气质量](https://dev.qweather.com/docs/api/air-quality/air-current/)
+
+昨日天气优先使用同地点的缓存。手机定位更新时，相同 Location ID 或同一时区内经纬度各相差小于 0.25° 的位置可继续使用昨日记录。切换固定城市、定位模式或项目 Host 时会清理位置与缓存。缺少昨日记录时查询和风时光机，已有 Location ID 会直接使用，最多等待 10 秒。失败后普通触发 15 分钟可重试，手环详情请求 60 秒可重试，手机端「立即更新」可立即重试。
+
+预报不足 24 小时或 8 天时仍单独下发实况，设置页会显示实际条目数。完整预报收到 `115001` 时，设置页提示当前连接无法推送预报。实况、预报能力声明或预报收到 `100004` 时，提示打开一次荣耀运动健康恢复鉴权。设置页也显示城市、实况温度及定位或取数的回退结果。
 
 ### 荣耀手环 11 Pro 真机结果
 
@@ -77,11 +82,11 @@
 
 同一型号和固件此前的独立协商读到 `authVer=4`，支持 AES-GCM 是本机官方直连会话的当前解释。此次 `0F 08` 的实际加密标记、协商版本和发送帧仍待真机采样确认。既有记录中的官方加密成功也缺少原始预报帧。[既有真机协商记录](../../CODEX-NOTES.md#L119) · [预报 TLV 规格](../../docs/RE-WP2-DAILY-TOOLS.md#小时及多日预报-0f-08)
 
-### 伴侣 App 对照与剩余问题
+### 伴侣 App 协议对照
 
-- `WeatherCoordinator.deliver()` 在实况和预报前发 `0F 09 01 01 <bitmap>`。有预报时置位 `01`，有天文能力或潮汐样本时另置位 `02`。本次 `flagsStatus=100000` 说明手环接受了「环」的声明。两边实际发送的位图值未记录。[WeatherCoordinator.kt](../app/src/main/java/com/thrall/band/weather/WeatherCoordinator.kt#L357)
+- `WeatherBandDelivery.deliver()` 在完整预报下发前发 `0F 09 01 01 <bitmap>`。当前实现仅在设备返回天文能力字段且潮汐列表非空时发送位图 `03`，其余完整预报使用 `01`。上文历史采样的 `flagsStatus=100000` 确认当时手环接受了声明。[WeatherBandDelivery.kt](../app/src/main/java/com/thrall/band/weather/WeatherBandDelivery.kt)
 - `DailyToolsProtocol.futureWeather()` 与官方静态字段表一致，使用 `81/82` 和 `90/91`，带日期、温度、天气现象和天文 TLV。两边先统一为业务内容长度再比较。「环」的 652 字节含两字节命令头，内容长 650 字节。官方日志的内容长 694 字节，相差 44 字节，恰好是一个满字段 `91` 条目的长度。按相同字段宽度，官方长度与 24 小时、8 天相符。「环」本次只有 7 天，官方逐项数量、天文缺省编码和时间戳仍需比对。[DailyToolsProtocol.kt](../app/src/main/java/com/thrall/band/ble/protocol/DailyToolsProtocol.kt#L159) · [24 小时、8 天的 696 字节编码测试](../app/src/test/java/com/thrall/band/OnlineWeatherAndSwitchReportsTest.kt#L32)
 - `BandConnectionManager.writePayload()` 直接给明文 MBB 加 Link V2 帧。按该固件既有协商值 `maxFrame=1018`、链路 MTU `495`，在 ATT MTU 为 `512` 时，652 字节和 696 字节都装入单帧，分别为 658 字节和 702 字节，再拆成 `495 + 163` 或 `495 + 207` 两次 GATT 写入。现有日志只记录完整业务请求，实际帧长与 ATT 块边界未采样。[BandConnectionManager.kt](../app/src/main/java/com/thrall/band/ble/BandConnectionManager.kt#L390) · [LinkV2Codec.kt](../app/src/main/java/com/thrall/band/ble/LinkV2Codec.kt#L57)
-- `115001` 是 `0F 08` 回包的 `7F` 状态，尚未找到厂商定义。「环」按地点当地日期选昨天至未来第六天，存在 7 天或 8 天时，优先核对昨天是否缺失。两次现场采样跨日，预报内容与会话条件可能变化。要验证逐日列表完整性，可在同一连接和同一份数据上固定 `0F 09` 位图、24 个小时和其他逐日条目，只增减昨天一项，再比较 `0F 08` 的状态。官方发送的实际加密标记仍需独立采样。[逐日过滤](../app/src/main/java/com/thrall/band/weather/QWeatherClient.kt#L163) · [昨日补齐](../app/src/main/java/com/thrall/band/weather/WeatherCoordinator.kt#L282) · [状态解析](../app/src/main/java/com/thrall/band/ble/TlvCodec.kt#L168)
+- `115001` 是历史采样中 7 日预报的 `0F 08` 回包状态。当前实现确认日期和小时窗口齐全后才发送预报，并按拒收状态更新设置页。[逐日过滤](../app/src/main/java/com/thrall/band/weather/QWeatherClient.kt) · [状态解析](../app/src/main/java/com/thrall/band/ble/TlvCodec.kt#L168)
 
-和风「每日天气预报」只提供预报。补齐昨天时优先用同地点的昨日缓存，缺少缓存时尝试「时光机」。若项目没有时光机权限或历史数据暂不可用，只组装有效的逐日条目。[和风每日天气预报](https://dev.qweather.com/docs/api/weather/weather-daily-forecast/) · [和风天气时光机](https://dev.qweather.com/docs/api/time-machine/time-machine-weather/)
+和风「每日天气预报」只提供预报。项目缺少时光机权限或历史数据暂不可用时，手环仍可收到实况。[和风每日天气预报](https://dev.qweather.com/docs/api/weather/weather-daily-forecast/) · [和风天气时光机](https://dev.qweather.com/docs/api/time-machine/time-machine-weather/)

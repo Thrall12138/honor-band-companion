@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.security.KeyStore
+import java.time.ZoneId
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,7 +23,28 @@ internal data class WeatherSettings(
     val tideStation: String = "", val revision: Long = 0
 )
 
-internal data class CachedWeather(val place: WeatherPlace, val fetchedAt: Long, val data: JsonObject)
+internal data class CachedWeather(
+    val place: WeatherPlace, val fetchedAt: Long, val data: JsonObject,
+    val hourlyAt: Long = fetchedAt, val dailyAt: Long = fetchedAt
+)
+
+internal fun encodeWeatherPlace(place: WeatherPlace): JsonObject = JsonObject(buildMap {
+    put("name", JsonPrimitive(place.name))
+    put("latitude", JsonPrimitive(place.latitude))
+    put("longitude", JsonPrimitive(place.longitude))
+    put("zone", JsonPrimitive(place.zoneId))
+    place.id.validWeatherPlaceId()?.let { put("id", JsonPrimitive(it)) }
+})
+
+internal fun decodeWeatherPlace(data: JsonObject): WeatherPlace? {
+    val name = data.value("name") ?: return null
+    val latitude = data.value("latitude")?.toDoubleOrNull()?.takeIf { it in -90.0..90.0 } ?: return null
+    val longitude = data.value("longitude")?.toDoubleOrNull()?.takeIf { it in -180.0..180.0 } ?: return null
+    val zone = data.value("zone")?.takeIf { runCatching { ZoneId.of(it) }.isSuccess } ?: return null
+    return WeatherPlace(name, latitude, longitude, zone, data.value("id").validWeatherPlaceId())
+}
+
+private fun JsonObject.value(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
 
 internal class WeatherSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("qweather_settings", Context.MODE_PRIVATE)
@@ -55,9 +77,9 @@ internal class WeatherSettingsStore(context: Context) {
             .putString("city", next.city).putBoolean("location", useLocation).putString("tide_station", station)
         if (encrypted != null) edit.putString("credential", encrypted)
         if (next.city != previous.city || next.usePhoneLocation != previous.usePhoneLocation || next.host != previous.host) {
-            edit.remove("place").remove("cache").remove("cache_at")
+            edit.remove("place").removeWeatherCache().remove("nearby_yesterday")
         } else if (station != previous.tideStation) {
-            edit.remove("cache").remove("cache_at")
+            edit.removeWeatherCache().remove("nearby_yesterday")
         }
         edit.apply()
         _settings.value = next
@@ -79,38 +101,48 @@ internal class WeatherSettingsStore(context: Context) {
     @Synchronized
     fun place(settings: WeatherSettings): WeatherPlace? {
         if (_settings.value != settings) return null
-        val data = prefs.getString("place", null)?.let(::parseObject) ?: return null
-        val name = data.value("name") ?: return null
-        val latitude = data.value("latitude")?.toDoubleOrNull() ?: return null
-        val longitude = data.value("longitude")?.toDoubleOrNull() ?: return null
-        return WeatherPlace(name, latitude, longitude, data.value("zone") ?: return null)
+        return prefs.getString("place", null)?.let(::parseObject)?.let(::decodeWeatherPlace)
     }
 
     @Synchronized
-    fun putPlace(settings: WeatherSettings, place: WeatherPlace) {
-        if (_settings.value != settings || place(settings) == place) return
-        val data = JsonObject(mapOf(
-            "name" to JsonPrimitive(place.name), "latitude" to JsonPrimitive(place.latitude),
-            "longitude" to JsonPrimitive(place.longitude), "zone" to JsonPrimitive(place.zoneId)
-        ))
-        prefs.edit().putString("place", data.toString()).remove("cache").remove("cache_at").apply()
+    fun putPlace(settings: WeatherSettings, place: WeatherPlace, now: Long) {
+        if (_settings.value != settings) return
+        val previous = place(settings)
+        if (previous == place) return
+        val yesterday = previous?.let {
+            retainNearbyYesterday(settings, it, place, cache(settings, it)?.data, nearbyYesterday(settings), now)
+        }
+        val edit = prefs.edit().putString("place", encodeWeatherPlace(place).toString()).removeWeatherCache()
+        if (yesterday == null) edit.remove("nearby_yesterday")
+        else edit.putString("nearby_yesterday", yesterday.toString())
+        edit.apply()
+    }
+
+    @Synchronized
+    fun nearbyYesterday(settings: WeatherSettings): JsonObject? {
+        if (_settings.value != settings) return null
+        return prefs.getString("nearby_yesterday", null)?.let(::parseObject)
     }
 
     @Synchronized
     fun cache(settings: WeatherSettings, place: WeatherPlace): CachedWeather? {
         if (place(settings) != place) return null
         val data = prefs.getString("cache", null)?.let(::parseObject) ?: return null
-        return CachedWeather(place, prefs.getLong("cache_at", 0), data)
+        val fetchedAt = prefs.getLong("cache_at", 0)
+        return CachedWeather(place, fetchedAt, data,
+            prefs.getLong("cache_hourly_at", fetchedAt), prefs.getLong("cache_daily_at", fetchedAt))
     }
 
     @Synchronized
     fun putCache(settings: WeatherSettings, cached: CachedWeather) {
         if (place(settings) != cached.place) return
-        prefs.edit().putString("cache", cached.data.toString()).putLong("cache_at", cached.fetchedAt).apply()
+        prefs.edit().putString("cache", cached.data.toString()).putLong("cache_at", cached.fetchedAt)
+            .putLong("cache_hourly_at", cached.hourlyAt).putLong("cache_daily_at", cached.dailyAt).apply()
     }
 
     private fun parseObject(raw: String) = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-    private fun JsonObject.value(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
+    private fun android.content.SharedPreferences.Editor.removeWeatherCache() =
+        remove("cache").remove("cache_at").remove("cache_hourly_at").remove("cache_daily_at")
 
     private fun encrypt(secret: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

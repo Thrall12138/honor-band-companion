@@ -47,6 +47,7 @@ object SettingProtocol {
     const val STATUS_SUCCESS = 100000L
     const val STATUS_INVALID_FORMAT_BASE = 100001L
     const val STATUS_UNSUPPORTED = 100003L
+    const val STATUS_NO_PERMISSION = 100004L
 
     const val CMD_LINK_NEGOTIATE = 0x01
     const val CMD_SET_TIME = 0x05

@@ -28,8 +28,9 @@ import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.roundToInt
 
-
-internal data class WeatherPlace(val name: String, val latitude: Double, val longitude: Double, val zoneId: String) {
+internal data class WeatherPlace(
+    val name: String, val latitude: Double, val longitude: Double, val zoneId: String, val id: String? = null
+) {
     val coordinates: String get() = String.format(Locale.ROOT, "%.2f/%.2f", latitude, longitude)
 }
 
@@ -51,24 +52,28 @@ internal fun qWeatherHost(input: String): String? {
         host.endsWith(".qweatherapi.com") && host.length > ".qweatherapi.com".length }
 }
 
-internal class QWeatherClient(private val host: String, private val apiKey: String) {
+internal class QWeatherClient(private val request: suspend (String) -> JsonObject) {
+    constructor(host: String, apiKey: String) : this({ path -> requestQWeather(host, apiKey, path) })
+
     suspend fun findPlace(query: String): WeatherPlace? =
         lookupCity(query).firstNotNullOfOrNull { location ->
-                val name = location.string("name")?.takeIf(String::isNotBlank) ?: return@firstNotNullOfOrNull null
-                val lat = location.number("lat")?.takeIf { it in -90.0..90.0 } ?: return@firstNotNullOfOrNull null
-                val lon = location.number("lon")?.takeIf { it in -180.0..180.0 } ?: return@firstNotNullOfOrNull null
-                val tz = location.string("tz") ?: return@firstNotNullOfOrNull null
-                if (runCatching { ZoneId.of(tz) }.isFailure) null else WeatherPlace(name, lat, lon, tz)
-            }
+            val name = location.string("name")?.takeIf(String::isNotBlank) ?: return@firstNotNullOfOrNull null
+            val lat = location.number("lat")?.takeIf { it in -90.0..90.0 } ?: return@firstNotNullOfOrNull null
+            val lon = location.number("lon")?.takeIf { it in -180.0..180.0 } ?: return@firstNotNullOfOrNull null
+            val tz = location.string("tz") ?: return@firstNotNullOfOrNull null
+            if (runCatching { ZoneId.of(tz) }.isFailure) null
+            else WeatherPlace(name, lat, lon, tz, location.string("id").validWeatherPlaceId())
+        }
 
     private suspend fun lookupCity(query: String): List<JsonObject> =
         request("/geo/v2/city/lookup?number=1&lang=zh&location=${URLEncoder.encode(query, Charsets.UTF_8.name())}")
             .records("location")
 
     suspend fun fetchPreviousDay(place: WeatherPlace, date: LocalDate): JsonObject? {
-        val query = String.format(Locale.ROOT, "%.2f,%.2f", place.longitude, place.latitude)
-        val id = lookupCity(query).firstOrNull()?.string("id")?.takeIf { it.matches(Regex("[A-Za-z0-9]+")) }
-            ?: return null
+        val id = place.id.validWeatherPlaceId() ?: run {
+            val query = String.format(Locale.ROOT, "%.2f,%.2f", place.longitude, place.latitude)
+            lookupCity(query).firstOrNull()?.string("id").validWeatherPlaceId()
+        } ?: return null
         val history = optional("/v7/historical/weather?location=$id&date=${date.format(DateTimeFormatter.BASIC_ISO_DATE)}&lang=en")
             ?: return null
         return parseQWeatherHistory(history, date, ZoneId.of(place.zoneId))
@@ -107,8 +112,14 @@ internal class QWeatherClient(private val host: String, private val apiKey: Stri
     } catch (_: IOException) {
         null
     }
+}
 
-    private suspend fun request(path: String): JsonObject = runInterruptible(Dispatchers.IO) {
+internal fun String?.validWeatherPlaceId(): String? = this?.takeIf { it.matches(weatherPlaceIdPattern) }
+
+private val weatherPlaceIdPattern = Regex("[A-Za-z0-9]+")
+
+private suspend fun requestQWeather(host: String, apiKey: String, path: String): JsonObject =
+    runInterruptible(Dispatchers.IO) {
         val connection = URI("https://$host$path").toURL().openConnection() as HttpsURLConnection
         try {
             connection.connectTimeout = 8_000
@@ -132,7 +143,6 @@ internal class QWeatherClient(private val host: String, private val apiKey: Stri
             connection.disconnect()
         }
     }
-}
 
 internal fun parseQWeather(data: JsonObject, place: WeatherPlace, now: Long): WeatherObservation? {
     val current = data.obj("current") ?: return null
@@ -161,7 +171,7 @@ internal fun parseQWeather(data: JsonObject, place: WeatherPlace, now: Long): We
         val time = row.epoch("forecastTime")?.takeIf { it >= now - 3600 } ?: return@mapNotNull null
         val temp = row.temp("temperature") ?: return@mapNotNull null
         WeatherHour(time, row.phenomenon(), temp)
-    }.distinctBy { it.time }.sortedBy { it.time }.take(24)
+    }.distinctBy { it.time }.sortedBy { it.time }
     val tideData = data.obj("tides")
     val tideRows = tideData?.records("table").orEmpty().mapNotNull { row ->
         val time = row.epoch("fxTime") ?: return@mapNotNull null
@@ -191,20 +201,45 @@ private fun qWeatherDays(data: JsonObject, zone: ZoneId): List<WeatherDay> =
         )
     }.distinctBy { it.time }.sortedBy { it.time }
 
+internal fun forecastHourStart(zone: ZoneId, now: Long): Long =
+    Instant.ofEpochSecond(now).atZone(zone).truncatedTo(ChronoUnit.HOURS).toEpochSecond()
+
+internal fun forecastDayStart(zone: ZoneId, now: Long): LocalDate =
+    Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
+
+internal fun futureForecastHours(weather: WeatherObservation, start: Long): List<WeatherHour> =
+    weather.hours.filter { it.time in (start + 3600)..(start + 24 * 3600) && (it.time - start) % 3600 == 0L }
+        .distinctBy { it.time }.sortedBy { it.time }
+
 internal fun bandForecastHours(weather: WeatherObservation, zone: ZoneId, now: Long): List<WeatherHour> {
-    val start = Instant.ofEpochSecond(now).atZone(zone).truncatedTo(ChronoUnit.HOURS).toEpochSecond()
-    val hours = weather.hours.filter { it.time in start until (start + 24 * 3600) }
-    val current = weather.publishedAt in start..now
-    return if (hours.none { it.time == start } && current) {
-        listOf(WeatherHour(start, weather.phenomenon, weather.celsius)) + hours
-    } else hours
+    val start = forecastHourStart(zone, now)
+    val future = futureForecastHours(weather, start)
+    if (future.size == 24) return future
+    if (future.size == 23 && future.last().time == start + 23 * 3600) {
+        val first = weather.hours.firstOrNull { it.time == start }
+            ?: WeatherHour(start, weather.phenomenon, weather.celsius)
+        return listOf(first) + future
+    }
+    return future
 }
 
 internal fun retainYesterdayForecast(fresh: JsonObject, previous: JsonObject?, zone: ZoneId, now: Long): JsonObject {
-    val yesterday = Instant.ofEpochSecond(now).atZone(zone).toLocalDate().minusDays(1)
+    val yesterday = forecastDayStart(zone, now).minusDays(1)
     if (hasWeatherDay(fresh, yesterday, zone)) return fresh
     val row = previous?.let(::qWeatherDayRows)?.firstOrNull { it.matchesDay(yesterday, zone) } ?: return fresh
     return JsonObject(fresh + ("previousDay" to row))
+}
+
+internal fun usableForecastSection(data: JsonObject, key: String): JsonObject? = when (key) {
+    "hourly" -> data.obj(key)?.takeIf { section ->
+        section.records("hours").any { it.epoch("forecastTime") != null && it.temp("temperature") != null }
+    }
+    "daily" -> data.obj(key)?.takeIf { section ->
+        section.records("days").any {
+            it.dayStartTime() != null && it.temp("temperatureMax") != null && it.temp("temperatureMin") != null
+        }
+    }
+    else -> null
 }
 
 internal fun hasWeatherDay(data: JsonObject, date: LocalDate, zone: ZoneId): Boolean =
@@ -244,8 +279,10 @@ private fun qWeatherDayRows(data: JsonObject): List<JsonObject> =
     data.obj("daily")?.records("days").orEmpty() + listOfNotNull(data.obj("previousDay"))
 
 private fun JsonObject.dayDate(zone: ZoneId): LocalDate? =
-    (obj("daytime")?.epoch("forecastStartTime") ?: epoch("forecastStartTime"))
-        ?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() }
+    dayStartTime()?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() }
+
+private fun JsonObject.dayStartTime(): Long? =
+    obj("daytime")?.epoch("forecastStartTime") ?: epoch("forecastStartTime")
 
 private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull

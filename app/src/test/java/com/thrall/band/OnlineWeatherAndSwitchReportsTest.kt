@@ -29,17 +29,17 @@ import java.time.ZoneId
 
 class OnlineWeatherAndSwitchReportsTest {
     @Test
-    fun bandForecastStartsAtCurrentHourAndRetainsEightLocalDays() {
+    fun bandForecastIncludesTheTwentyFourthFutureHourWhileCurrentWeatherLags() {
         val zone = ZoneId.of("Asia/Shanghai")
-        val hour = Instant.parse("2026-11-29T13:00:00Z").epochSecond
+        val hour = Instant.parse("2026-11-29T03:00:00Z").epochSecond
         val weather = WeatherObservation(
-            hour + 600, 0, -9, 0, 0, null, null, null,
+            hour - 600, 0, -9, 0, 0, null, null, null,
             (1..24).map { WeatherHour(hour + it * 3600, 1, it) },
             emptyList(), null, emptyList()
         )
-        val hours = bandForecastHours(weather, zone, hour + 1500)
-        assertEquals((0..23).map { hour + it * 3600 }, hours.map { it.time })
-        assertEquals(-9, hours.first().temperatureC)
+        val hours = bandForecastHours(weather, zone, hour + 300)
+        assertEquals((1..24).map { hour + it * 3600 }, hours.map { it.time })
+        assertEquals(1, hours.first().temperatureC)
         val day = WeatherDay(hour, 1, -3, -10, hour, hour, hour, hour, 6)
         val packet = DailyToolsProtocol.futureWeather(hours, List(8) { day.copy(time = hour + it * 86400) }, 3)
         assertEquals(696, packet.size)
@@ -61,7 +61,7 @@ class OnlineWeatherAndSwitchReportsTest {
             {"current":{"validTime":"2026-11-30T01:05Z","temperature":{"value":-5}}}
         """.trimIndent()).jsonObject
         val data = JsonObject(current + ("previousDay" to previousDay))
-        val observation = requireNotNull(parseQWeather(data, WeatherPlace("北京", 39.92, 116.41, zone.id),
+        val observation = requireNotNull(parseQWeather(data, WeatherPlace("测试城市", 0.0, 0.0, zone.id),
             Instant.parse("2026-11-30T02:00:00Z").epochSecond))
         val day = observation.days.single()
         assertEquals(-9, day.lowC)
@@ -72,7 +72,7 @@ class OnlineWeatherAndSwitchReportsTest {
 
     @Test
     fun retainsOnlyThePreviousLocalCalendarDayAcrossSuccessiveRefreshes() {
-        val place = WeatherPlace("北京", 39.92, 116.41, "Asia/Shanghai")
+        val place = WeatherPlace("测试城市", 0.0, 0.0, "Asia/Shanghai")
         val zone = ZoneId.of(place.zoneId)
         val now = Instant.parse("2026-11-30T13:00:00Z").epochSecond
         val response = Json.parseToJsonElement("""
@@ -129,7 +129,7 @@ class OnlineWeatherAndSwitchReportsTest {
 
     @Test
     fun qWeatherForecastKeepsSignedValuesLocalCalendarAndAttribution() {
-        val place = WeatherPlace("北京", 39.917, 116.418, "Asia/Shanghai")
+        val place = WeatherPlace("测试城市", 0.0, 0.0, "Asia/Shanghai")
         val now = Instant.parse("2026-11-29T01:10:00Z").epochSecond
         val json = Json.parseToJsonElement("""
             {"current":{"validTime":"2026-11-29T01:05Z","condition":{"code":"400"},
