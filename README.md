@@ -8,7 +8,7 @@ An **offline-first** Android companion app for **Honor Band 11 Pro** (`Milan-B39
 
 Connection and reconnection trigger clock calibration plus an offline health and workout refresh. The band follows the phone's time zone and 12/24-hour format. Home pull-to-refresh and the device Sync button use the same health queue. Supported band reports schedule the relevant health datasets, workouts or recovery heart rate.
 
-The app remembers the selected Android Bluetooth bond. Select the target in Device when several Honor Band 11 Pro units are paired. Local health history and history cursors are kept separately for each selected band. The app keeps records already saved when a page fails and retries the incomplete time window. Workout recovery values appear in workout details when supplied by the band.
+The app remembers the selected Android Bluetooth bond. Select the target in Device when several Honor Band 11 Pro units are paired. Local health history is shared across paired bands in a single database, while incremental sync cursors are tracked separately per band. The app keeps records already saved when a page fails and retries the incomplete time window. Workout recovery values appear in workout details when supplied by the band.
 
 The inner activity ring shows recorded exercise duration. Device settings refresh silently on success, and raise-to-wake writes are verified by reading the wearable state. Find Band sends the same start value as the official app.
 

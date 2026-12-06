@@ -9,7 +9,7 @@ import com.thrall.band.ble.normalizeBandAddress
 import com.thrall.band.ble.normalizeBandAddressOrNull
 import com.thrall.band.ble.protocol.SettingProtocol
 import com.thrall.band.ble.resolveBandTarget
-import com.thrall.band.data.resolveProfileDatabaseName
+import com.thrall.band.data.legacyProfileAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -66,13 +66,10 @@ class BandConnectionPolicyTest {
         assertEquals(first, resolveBandTarget("  aa:00:00:00:00:01 ", listOf(first, second)))
         assertTrue(eligibleAclTarget(" aa:00:00:00:00:01 ", "AA:00:00:00:00:01", listOf(first, second)))
 
-        assertEquals(
-            "band_health_AABBCCDDEEFF.db",
-            resolveProfileDatabaseName("AA:BB:CC:DD:EE:FF", listOf("honor_band_companion.db"))
-        )
-        assertEquals(
-            "band_health_aabbccddeeff.db",
-            resolveProfileDatabaseName("AA:BB:CC:DD:EE:FF", listOf("band_health_aabbccddeeff.db"))
-        )
+        assertEquals("AA:BB:CC:DD:EE:FF", legacyProfileAddress("band_health_AABBCCDDEEFF.db"))
+        assertEquals("AA:BB:CC:DD:EE:FF", legacyProfileAddress("band_health_aabbccddeeff.db"))
+        assertNull(legacyProfileAddress("band_health_aabbccddeeff.db-wal"))
+        assertNull(legacyProfileAddress("band_health_aabbccddeeff.db-shm"))
+        assertNull(legacyProfileAddress("honor_band_companion.db"))
     }
 }

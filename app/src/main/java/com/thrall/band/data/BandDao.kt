@@ -13,6 +13,12 @@ interface BandDao {
     @Query("SELECT DISTINCT deviceKey FROM band_sync_cursors LIMIT 2")
     suspend fun previousSyncTargets(): List<String>
 
+    @Query("SELECT DISTINCT deviceKey FROM band_sync_cursors")
+    suspend fun allSyncTargets(): List<String>
+
+    @Query("SELECT * FROM band_sync_cursors")
+    suspend fun getAllSyncCursors(): List<BandSyncCursorEntity>
+
     @Query("SELECT SUM(valueInt) FROM minute_samples WHERE metricCode = 'STEPS' AND epochMinuteSec BETWEEN :start AND :end")
     suspend fun knownDaySteps(start: Long, end: Long): Long?
 
