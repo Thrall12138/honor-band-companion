@@ -335,6 +335,20 @@ class WeatherRefreshTest {
         }
         assertEquals(0.02, nearbyShift.place.latitude, 0.0)
         assertEquals(1, lookupCount)
+
+        val staleFallback = resolvePhoneWeatherPlace(place, permission = true, enabled = true, allowActiveFix = true,
+            lastKnown = { null }, activeFix = { null }, staleLastKnown = { 0.04 to 0.0 }) { lat, lon ->
+            place.copy(latitude = lat, longitude = lon)
+        }
+        assertEquals(0.04, staleFallback.place.latitude, 0.0)
+        assertFalse(staleFallback.usedPreviousLocation)
+
+        val noLocation = resolvePhoneWeatherPlace(place, permission = true, enabled = true, allowActiveFix = true,
+            lastKnown = { null }, activeFix = { null }, staleLastKnown = { null }) { _, _ ->
+            error("Unexpected lookup")
+        }
+        assertEquals(place, noLocation.place)
+        assertTrue(noLocation.usedPreviousLocation)
     }
 
     private fun snapshot(

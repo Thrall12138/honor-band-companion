@@ -123,6 +123,7 @@ internal fun shouldRequestActiveWeatherLocation(
 internal suspend fun resolvePhoneWeatherPlace(
     previous: WeatherPlace?, permission: Boolean, enabled: Boolean, allowActiveFix: Boolean,
     lastKnown: () -> Pair<Double, Double>?, activeFix: suspend () -> Pair<Double, Double>?,
+    staleLastKnown: () -> Pair<Double, Double>? = { null },
     resolve: suspend (Double, Double) -> WeatherPlace
 ): LocatedWeatherPlace {
     fun fallback(message: String, code: Int): LocatedWeatherPlace =
@@ -130,7 +131,7 @@ internal suspend fun resolvePhoneWeatherPlace(
 
     if (!permission) return fallback("请允许「环」使用精确位置并设为「始终允许」后台定位，或选择固定城市", 3)
     if (!enabled) return fallback("手机定位已关闭", 1)
-    val fix = lastKnown() ?: (if (allowActiveFix) activeFix() else null)
+    val fix = lastKnown() ?: (if (allowActiveFix) activeFix() else null) ?: staleLastKnown()
         ?: return fallback("还没有可用位置，请检查定位授权或选择固定城市", 1)
     val (lat, lon) = fix
     if (previous != null && abs(previous.latitude - lat) < 0.01 && abs(previous.longitude - lon) < 0.01) {
