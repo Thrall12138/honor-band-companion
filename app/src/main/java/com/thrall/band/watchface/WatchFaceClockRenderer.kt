@@ -15,22 +15,25 @@ internal fun roundedWatchFaceTypeface(assets: AssetManager): Typeface =
         .setFontVariationSettings("'wght' 800")
         .build() ?: Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
 
+internal fun resolveWatchFaceTypeface(style: WatchFaceFontStyle, assets: AssetManager): Typeface = when (style) {
+    WatchFaceFontStyle.NORMAL -> Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+    WatchFaceFontStyle.ROUND_SANS -> roundedWatchFaceTypeface(assets)
+    WatchFaceFontStyle.SERIF_EDITORIAL -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    WatchFaceFontStyle.MONO_TECH -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    WatchFaceFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+    WatchFaceFontStyle.ITALIC -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+    WatchFaceFontStyle.HEAVY -> Typeface.create(Typeface.SANS_SERIF, 900, false)
+    WatchFaceFontStyle.LIGHT -> Typeface.create(Typeface.SANS_SERIF, 300, false)
+    WatchFaceFontStyle.HANDWRITTEN -> Typeface.create("casual", Typeface.NORMAL)
+    WatchFaceFontStyle.OUTLINE -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+}
+
 internal class WatchFaceClockRenderer(spec: MagicWfProjectSpec, assets: AssetManager) {
     private val customFont = spec.customFontPath?.let(::File)?.let(::loadWatchFaceTypeface)
     private val weight = spec.fontWeightOffset.coerceIn(clockWeightRange)
     private val outlined = customFont == null && spec.fontStyle == WatchFaceFontStyle.OUTLINE
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-        typeface = customFont ?: when (spec.fontStyle) {
-            WatchFaceFontStyle.ROUND_SANS -> roundedWatchFaceTypeface(assets)
-            WatchFaceFontStyle.SERIF_EDITORIAL -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            WatchFaceFontStyle.MONO_TECH -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            WatchFaceFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
-            WatchFaceFontStyle.ITALIC -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
-            WatchFaceFontStyle.HEAVY -> Typeface.create(Typeface.SANS_SERIF, 900, false)
-            WatchFaceFontStyle.LIGHT -> Typeface.create(Typeface.SANS_SERIF, 300, false)
-            WatchFaceFontStyle.HANDWRITTEN -> Typeface.create("casual", Typeface.NORMAL)
-            WatchFaceFontStyle.OUTLINE -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
+        typeface = customFont ?: resolveWatchFaceTypeface(spec.fontStyle, assets)
         textSize = spec.fontScaleSp.coerceIn(22f, (spec.timeRect.height * 0.92f).coerceAtLeast(28f))
         color = spec.fontColorArgb
         if (outlined) {

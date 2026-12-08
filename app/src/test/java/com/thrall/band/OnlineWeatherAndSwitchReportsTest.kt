@@ -7,6 +7,7 @@ import com.thrall.band.ble.protocol.DailyToolsProtocol
 import com.thrall.band.ble.protocol.WeatherDay
 import com.thrall.band.ble.protocol.WeatherHour
 import com.thrall.band.weather.WeatherObservation
+import com.thrall.band.data.BandSwitchGroup
 import com.thrall.band.data.DeviceMetadataUiState
 import com.thrall.band.data.decodeBandSwitchReport
 import com.thrall.band.weather.WeatherPlace
@@ -184,6 +185,19 @@ class OnlineWeatherAndSwitchReportsTest {
         assertNull(qWeatherHost("http://sample.qweatherapi.com"))
         assertNull(qWeatherHost("https://sample.qweatherapi.com@invalid.example"))
         assertNull(qWeatherHost("https://sample.qweatherapi.com/redirect"))
+    }
+
+    @Test
+    fun batteryPacketsUpdatePercentAndChargeStateAndRejectErrors() {
+        val existing = DeviceMetadataUiState(batteryPercent = 90, chargeState = 0)
+        val notify = packet(1, 0x08, TlvBuilder().putByte(1, 72).putByte(3, 1))
+        val report = requireNotNull(decodeBandSwitchReport(notify))
+        assertEquals(BandSwitchGroup.BATTERY, report.group)
+        val updated = report.apply(existing)
+        assertEquals(72, updated.batteryPercent)
+        assertEquals(1, updated.chargeState)
+        assertNull(decodeBandSwitchReport(notify.copy(isEncrypted = true)))
+        assertNull(decodeBandSwitchReport(notify.copy(errorCode = 100003)))
     }
 
     private fun packet(service: Int, command: Int, fields: TlvBuilder) =

@@ -82,7 +82,7 @@ internal fun rememberPermissionSnapshot(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val latest = readPermissionSnapshot(context)
                 if (!snapshot.bluetoothConnect && latest.bluetoothConnect) onBluetoothBecameGranted()
-                if (!snapshot.coarseLocation && latest.coarseLocation) onLocationBecameGranted()
+                if (!snapshot.weatherLocationGranted && latest.weatherLocationGranted) onLocationBecameGranted()
                 snapshot = latest
             }
         }
@@ -111,11 +111,13 @@ internal fun PermissionGuideScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val latest = readPermissionSnapshot(context)
                 if (!snapshot.bluetoothConnect && latest.bluetoothConnect) onBluetoothGranted()
-                if (!snapshot.coarseLocation && latest.coarseLocation) onLocationGranted()
+                if (!snapshot.weatherLocationGranted && latest.weatherLocationGranted) onLocationGranted()
                 snapshot = latest
                 val cleared = permanentlyDenied.filterNot { perm ->
                     (perm == Manifest.permission.BLUETOOTH_CONNECT && latest.bluetoothConnect) ||
-                        (perm == Manifest.permission.ACCESS_COARSE_LOCATION && latest.coarseLocation)
+                        (perm == Manifest.permission.ACCESS_COARSE_LOCATION && latest.coarseLocation) ||
+                        (perm == Manifest.permission.ACCESS_FINE_LOCATION && latest.fineLocation) ||
+                        (perm == Manifest.permission.ACCESS_BACKGROUND_LOCATION && latest.backgroundLocation)
                 }.toSet()
                 if (cleared != permanentlyDenied) permanentlyDenied = cleared
             }
@@ -131,7 +133,7 @@ internal fun PermissionGuideScreen(
         val latest = readPermissionSnapshot(context)
         snapshot = latest
         if (!previous.bluetoothConnect && latest.bluetoothConnect) onBluetoothGranted()
-        if (!previous.coarseLocation && latest.coarseLocation) onLocationGranted()
+        if (!previous.weatherLocationGranted && latest.weatherLocationGranted) onLocationGranted()
 
         val updatedDenied = permanentlyDenied.toMutableSet()
         for ((permission, granted) in results) {
@@ -214,15 +216,37 @@ internal fun PermissionGuideScreen(
                 )
             }
             item(key = "location") {
-                val locBlocked = Manifest.permission.ACCESS_COARSE_LOCATION in permanentlyDenied
+                val fineMissing = !snapshot.fineLocation
+                val permBlocked = if (fineMissing) {
+                    Manifest.permission.ACCESS_FINE_LOCATION in permanentlyDenied
+                } else {
+                    Manifest.permission.ACCESS_BACKGROUND_LOCATION in permanentlyDenied
+                }
+                val actionLabel = when {
+                    fineMissing && permBlocked -> "前往应用设置开启精确位置"
+                    fineMissing -> "授权精确位置"
+                    permBlocked -> "前往应用设置设为始终允许"
+                    else -> "设为「始终允许」后台定位"
+                }
                 PermissionGuideCard(
                     icon = Icons.Rounded.LocationOn,
-                    title = "大致位置",
-                    badge = "天气可选",
-                    granted = snapshot.coarseLocation,
-                    description = "仅在开启和风天气「使用手机位置」模式时获取城市级大致位置；若使用固定城市或不使用天气推送可跳过。",
-                    actionLabel = if (locBlocked) "前往应用设置开启" else "授权大致位置",
-                    onAction = { requestRuntime(listOf(Manifest.permission.ACCESS_COARSE_LOCATION)) }
+                    title = "精确位置与后台始终定位",
+                    badge = "天气定位",
+                    granted = snapshot.weatherLocationGranted,
+                    description = "用于和风天气「使用手机位置」模式在前台与后台实时获取精确位置并更新手环天气；请开启「精确位置」并将定位权限设为「始终允许」。",
+                    actionLabel = actionLabel,
+                    onAction = {
+                        if (fineMissing) {
+                            requestRuntime(
+                                listOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        } else {
+                            requestRuntime(listOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+                        }
+                    }
                 )
             }
         }
@@ -240,6 +264,7 @@ internal fun PermissionGuideScreen(
             ) {
                 val primaryLabel = when (nextAction) {
                     PrimaryOnboardingAction.REQUEST_RUNTIME_PERMISSIONS -> "一键授权基础权限"
+                    PrimaryOnboardingAction.REQUEST_BACKGROUND_LOCATION -> "继续设为「始终允许」后台定位"
                     PrimaryOnboardingAction.OPEN_NOTIFICATION_LISTENER -> "继续开启通知使用权"
                     PrimaryOnboardingAction.REQUEST_BATTERY_UNRESTRICTED -> "继续允许后台无限制运行"
                     PrimaryOnboardingAction.FINISH -> if (isFirstRun) "完成并进入「环」" else "完成"
@@ -250,6 +275,8 @@ internal fun PermissionGuideScreen(
                         when (nextAction) {
                             PrimaryOnboardingAction.REQUEST_RUNTIME_PERMISSIONS ->
                                 requestRuntime(snapshot.missingRuntimePermissions())
+                            PrimaryOnboardingAction.REQUEST_BACKGROUND_LOCATION ->
+                                requestRuntime(listOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
                             PrimaryOnboardingAction.OPEN_NOTIFICATION_LISTENER ->
                                 openNotificationListenerSettings(context)
                             PrimaryOnboardingAction.REQUEST_BATTERY_UNRESTRICTED ->

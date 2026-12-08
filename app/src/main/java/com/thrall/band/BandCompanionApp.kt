@@ -10,6 +10,7 @@ import com.thrall.band.ble.BandConnectReason
 import com.thrall.band.ble.NotificationFilterConfig
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
+import com.thrall.band.calendar.CalendarSyncCoordinator
 import com.thrall.band.data.AppDatabase
 import com.thrall.band.data.BandRepository
 import com.thrall.band.data.BandSyncCoordinator
@@ -51,6 +52,8 @@ class BandCompanionApp : Application() {
         private set
     internal lateinit var syncCoordinator: BandSyncCoordinator
         private set
+    internal lateinit var calendarSync: CalendarSyncCoordinator
+        private set
     internal lateinit var weather: WeatherCoordinator
         private set
 
@@ -90,18 +93,30 @@ class BandCompanionApp : Application() {
             preferences = preferencesStore
         )
         weather = WeatherCoordinator(this, connectionManager, preferencesStore, appScope).also { it.start() }
+        calendarSync = CalendarSyncCoordinator(
+            context = this,
+            connection = connectionManager,
+            uploadEngine = uploadEngine,
+            preferences = preferencesStore,
+            scope = appScope
+        ).also { it.start() }
         connectionManager.onSessionPacket = { session, packet, isReply ->
             repository.acceptSwitchReport(session, packet, isReply)
             weather.onPacket(session, packet)
+            calendarSync.onPacket(session, packet, isReply)
         }
         syncCoordinator = BandSyncCoordinator(this, connectionManager, repository).also {
-            it.start(appScope, weather::onConnection)
+            it.start(appScope) { session ->
+                weather.onConnection(session)
+                calendarSync.onConnection(session)
+            }
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 weather.foreground = true
                 syncCoordinator.refreshCalendar()
                 syncCoordinator.onForeground(appScope)
+                calendarSync.onForeground()
                 connectionManager.connectFrom(BandConnectReason.FOREGROUND)
             }
 

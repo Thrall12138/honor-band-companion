@@ -111,9 +111,13 @@ internal class WeatherRefreshRequests {
 
 internal data class LocatedWeatherPlace(val place: WeatherPlace, val usedPreviousLocation: Boolean = false)
 
+internal fun hasRequiredWeatherLocationPermission(fineLocation: Boolean, backgroundLocation: Boolean): Boolean =
+    fineLocation && backgroundLocation
+
+@Suppress("UNUSED_PARAMETER")
 internal fun shouldRequestActiveWeatherLocation(
     trigger: WeatherTrigger, foreground: Boolean, hasPrevious: Boolean, bandWaiting: Boolean, coolingDown: Boolean
-): Boolean = foreground && !(hasPrevious && (bandWaiting || trigger == WeatherTrigger.PRESSURE || trigger == WeatherTrigger.BAND)) &&
+): Boolean = !(hasPrevious && (bandWaiting || trigger == WeatherTrigger.PRESSURE || trigger == WeatherTrigger.BAND)) &&
     (!coolingDown || trigger == WeatherTrigger.MANUAL)
 
 internal suspend fun resolvePhoneWeatherPlace(
@@ -124,12 +128,12 @@ internal suspend fun resolvePhoneWeatherPlace(
     fun fallback(message: String, code: Int): LocatedWeatherPlace =
         previous?.let { LocatedWeatherPlace(it, usedPreviousLocation = true) } ?: throw WeatherIssue(message, code)
 
-    if (!permission) return fallback("请允许「环」使用大致位置，或选择固定城市", 3)
+    if (!permission) return fallback("请允许「环」使用精确位置并设为「始终允许」后台定位，或选择固定城市", 3)
     if (!enabled) return fallback("手机定位已关闭", 1)
     val fix = lastKnown() ?: (if (allowActiveFix) activeFix() else null)
-        ?: return fallback("还没有可用位置，请在应用内更新或选择固定城市", 1)
+        ?: return fallback("还没有可用位置，请检查定位授权或选择固定城市", 1)
     val (lat, lon) = fix
-    if (previous != null && abs(previous.latitude - lat) < 0.05 && abs(previous.longitude - lon) < 0.05) {
+    if (previous != null && abs(previous.latitude - lat) < 0.01 && abs(previous.longitude - lon) < 0.01) {
         return LocatedWeatherPlace(previous)
     }
     return try {

@@ -5,6 +5,7 @@ import com.thrall.band.watchface.MagicWfBinaryCompiler
 import com.thrall.band.watchface.MagicWfBitmap
 import com.thrall.band.watchface.MagicWfPixelCodec
 import com.thrall.band.watchface.MagicWfProjectSpec
+import com.thrall.band.watchface.MagicWfStyledNumberAssets
 import com.thrall.band.watchface.MagicWfWidgetAssets
 import com.thrall.band.watchface.RectSpec
 import com.thrall.band.watchface.SyntheticWatchFaceAssets
@@ -41,8 +42,8 @@ class Phase2MagicWfCompilerTest {
     @Test
     fun builtInClockStylesRoundTripWithTheSameWidgetSettings() {
         val styles = WatchFaceFontStyle.entries
-        assertEquals(9, styles.size)
-        assertEquals(9, styles.map { it.label }.distinct().size)
+        assertEquals(10, styles.size)
+        assertEquals(10, styles.map { it.label }.distinct().size)
         val metric = WatchFaceMetric.HEART_RATE
         val base = defaultSpec.withWidget(metric, WatchFaceWidgetSpec(true, RectSpec(40, 210, 120, 32)))
         for (style in styles) {
@@ -53,7 +54,14 @@ class Phase2MagicWfCompilerTest {
 
     @Test
     fun sixWidgetsCompileAsIndependentContainersWithDynamicResources() {
-        val metrics = WatchFaceMetric.entries
+        val metrics = listOf(
+            WatchFaceMetric.STEPS,
+            WatchFaceMetric.BATTERY,
+            WatchFaceMetric.HEART_RATE,
+            WatchFaceMetric.WEATHER,
+            WatchFaceMetric.CALORIES,
+            WatchFaceMetric.MOON_PHASE
+        )
         val iconCounts = listOf(1, 22, 1, 28, 1, 8)
         val icons = metrics.zip(iconCounts).toMap()
         val bitmap = MagicWfBitmap(1, 1, intArrayOf(-1))
@@ -122,8 +130,23 @@ class Phase2MagicWfCompilerTest {
     fun savedProjectsKeepDisabledWidgetLocationsAndAcceptHexColors() {
         val rect = RectSpec(149, 317, 110, 31)
         val project = defaultSpec.withWidget(WatchFaceMetric.WEATHER, WatchFaceWidgetSpec(false, rect))
-            .withWidget(WatchFaceMetric.STEPS, WatchFaceWidgetSpec(true, RectSpec(3, 41, 111, 32)))
-        assertEquals(project, WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(project)))
+            .withWidget(
+                WatchFaceMetric.STEPS,
+                WatchFaceWidgetSpec(true, RectSpec(3, 41, 111, 32), WatchFaceFontStyle.MONO_TECH, 0xFF65E0C0.toInt())
+            )
+            .withWidget(WatchFaceMetric.DATE, WatchFaceWidgetSpec(true, RectSpec(20, 150, 50, 30)))
+        val decoded = WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(project))
+        assertEquals(project, decoded)
+        assertEquals(WatchFaceFontStyle.NORMAL, decoded?.widget(WatchFaceMetric.DATE)?.fontStyle)
+        assertNull(decoded?.widget(WatchFaceMetric.DATE)?.colorArgb)
+        assertEquals(defaultSpec.fontColorArgb, decoded?.widget(WatchFaceMetric.DATE)?.resolvedColor(defaultSpec.fontColorArgb))
+        assertEquals(0xFF65E0C0.toInt(), decoded?.widget(WatchFaceMetric.STEPS)?.resolvedColor(defaultSpec.fontColorArgb))
+
+        val legacyWidgetJson = """{"projectId":"phase2","title":"Test Face","slotName":"slot","widgets":{"DATE":{"enabled":true,"rect":{"x":12,"y":88,"width":48,"height":28}}}}"""
+        val upgraded = requireNotNull(WatchFaceProjectConfigCodec.decode(legacyWidgetJson))
+        assertEquals(WatchFaceFontStyle.NORMAL, upgraded.widget(WatchFaceMetric.DATE).fontStyle)
+        assertNull(upgraded.widget(WatchFaceMetric.DATE).colorArgb)
+
         val legacy = WatchFaceProjectConfigCodec.decode("""{"projectId":"phase2","title":"Test Face","slotName":"slot"}""")
         assertEquals(emptyMap<WatchFaceMetric, WatchFaceWidgetSpec>(), legacy?.widgets)
         val color = 0xff42a1de.toInt()
@@ -132,6 +155,82 @@ class Phase2MagicWfCompilerTest {
         assertEquals("#42A1DE", watchFaceColorHex(color))
         assertNull(parseWatchFaceColor("#42A1D"))
         assertNull(parseWatchFaceColor("#nothex"))
+    }
+
+    @Test
+    fun dateMonthWeekdayWidgetsAndDistinctStyledNumbersCompileCorrectly() {
+        val bitmap = MagicWfBitmap(1, 1, intArrayOf(-1))
+        val sharedStyle = MagicWfStyledNumberAssets(digits = List(10) { bitmap })
+        val customDateStyle = MagicWfStyledNumberAssets(digits = List(10) { MagicWfBitmap(1, 1, intArrayOf(-2)) })
+        val spec = defaultSpec.copy(
+            widgets = mapOf(
+                WatchFaceMetric.STEPS to WatchFaceWidgetSpec(true, RectSpec(10, 180, 90, 26)),
+                WatchFaceMetric.CALORIES to WatchFaceWidgetSpec(true, RectSpec(10, 210, 90, 26)),
+                WatchFaceMetric.DATE to WatchFaceWidgetSpec(
+                    true, RectSpec(10, 240, 50, 26), WatchFaceFontStyle.SERIF_EDITORIAL, 0xFF71CAFF.toInt()
+                ),
+                WatchFaceMetric.MONTH to WatchFaceWidgetSpec(true, RectSpec(70, 240, 50, 26)),
+                WatchFaceMetric.WEEKDAY_CN to WatchFaceWidgetSpec(true, RectSpec(10, 270, 70, 26)),
+                WatchFaceMetric.WEEKDAY_EN to WatchFaceWidgetSpec(true, RectSpec(90, 270, 70, 26))
+            )
+        )
+        val assets = SyntheticWatchFaceAssets.buildAssets(defaultSpec).copy(
+            spec = spec,
+            widgets = MagicWfWidgetAssets(
+                icons = mapOf(
+                    WatchFaceMetric.STEPS to listOf(bitmap),
+                    WatchFaceMetric.CALORIES to listOf(bitmap)
+                ),
+                styledNumbers = mapOf(
+                    WatchFaceMetric.STEPS to sharedStyle,
+                    WatchFaceMetric.CALORIES to sharedStyle,
+                    WatchFaceMetric.DATE to customDateStyle
+                ),
+                textOptions = mapOf(
+                    WatchFaceMetric.MONTH to List(12) { bitmap },
+                    WatchFaceMetric.WEEKDAY_CN to List(8) { bitmap },
+                    WatchFaceMetric.WEEKDAY_EN to List(8) { bitmap }
+                )
+            )
+        )
+        val container = MagicWfBinaryCompiler.compile(assets)
+        val verified = MagicWfBinaryCompiler.parseAndVerify(container)
+        assertTrue(verified.reason, verified.ok)
+        // Base 13 + shared numeric 10 + custom DATE 10 + STEPS icon 1 + CALORIES icon 1 + MONTH 12 + CN 8 + EN 8 = 63
+        assertEquals(63, verified.bitmapCount)
+
+        val protoStart = 12 + verified.jsonLength
+        val widgets = ProtoMessage(container.copyOfRange(protoStart, protoStart + verified.protoLength))
+            .messages(1).single { it.int(1) == 3 }.messages(8)
+        assertEquals(6, widgets.size)
+
+        // Check STEPS & CALORIES share the same 10 digit IDs while DATE gets its own 10 digit IDs.
+        val stepsDigits = widgets[0].message(6).messages(15)[1].message(6).strings(1)
+        val caloriesDigits = widgets[1].message(6).messages(15)[1].message(6).strings(1)
+        assertEquals(stepsDigits, caloriesDigits)
+
+        val dateWidget = widgets[2]
+        assertNull(dateWidget.optionalInt(8))
+        val dateLayers = dateWidget.message(6).messages(15)
+        assertEquals(1, dateLayers.size)
+        assertEquals(3, dateLayers[0].int(2))
+        val dateCombined = dateLayers[0].message(6)
+        assertEquals(17, dateCombined.int(5))
+        assertFalse(dateCombined.strings(1) == stepsDigits)
+
+        val monthWidget = widgets[3]
+        assertNull(monthWidget.optionalInt(8))
+        val monthSelected = monthWidget.message(6).messages(15).single().message(5)
+        assertEquals(51, monthSelected.int(3))
+        assertEquals(12, monthSelected.strings(1).size)
+
+        val cnSelected = widgets[4].message(6).messages(15).single().message(5)
+        assertEquals(52, cnSelected.int(3))
+        assertEquals(8, cnSelected.strings(1).size)
+
+        val enSelected = widgets[5].message(6).messages(15).single().message(5)
+        assertEquals(52, enSelected.int(3))
+        assertEquals(8, enSelected.strings(1).size)
     }
 
     @Test
@@ -384,6 +483,7 @@ class Phase2MagicWfCompilerTest {
         }
 
         fun int(field: Int): Int = integers.getValue(field).single().toInt()
+        fun optionalInt(field: Int): Int? = integers[field]?.singleOrNull()?.toInt()
         fun bytes(field: Int): List<ByteArray> = payloads.getValue(field)
         fun message(field: Int): ProtoMessage = messages(field).single()
         fun messages(field: Int): List<ProtoMessage> = bytes(field).map(::ProtoMessage)

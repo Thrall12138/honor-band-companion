@@ -5,7 +5,7 @@ import com.thrall.band.ble.protocol.HealthProtocol
 import com.thrall.band.ble.protocol.SettingProtocol
 
 internal enum class BandSwitchGroup {
-    HEART, OXYGEN, SLEEP, STRESS, HRV, DEVICE, RAISE, ACTIVITY
+    HEART, OXYGEN, SLEEP, STRESS, HRV, DEVICE, RAISE, ACTIVITY, BATTERY
 }
 
 internal data class BandSwitchReport(
@@ -55,6 +55,11 @@ internal fun decodeBandSwitchReport(packet: MbbPacket): BandSwitchReport? {
         }
         0x0706 -> HealthProtocol.parseActivityRemind(body)?.let { state ->
             BandSwitchReport(BandSwitchGroup.ACTIVITY) { it.copy(activityRemindEnabled = state.enabled) }
+        }
+        0x0108 -> SettingProtocol.parseBatteryReply(body)?.let { battery ->
+            BandSwitchReport(BandSwitchGroup.BATTERY) {
+                it.copy(batteryPercent = battery.percent, chargeState = battery.chargeState)
+            }
         }
         else -> null
     }

@@ -334,15 +334,18 @@ internal class WeatherCoordinator(
             val place = previous ?: findPlace(client, config.city).also { store.putPlace(config, it, now()) }
             return LocatedWeatherPlace(place)
         }
-        val permission = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
+        val backgroundGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val permission = hasRequiredWeatherLocationPermission(fineGranted, backgroundGranted)
         val manager = context.getSystemService(LocationManager::class.java)
         val enabled = runCatching { manager?.isLocationEnabled == true }.getOrDefault(false)
         val bandWaiting = trigger in setOf(WeatherTrigger.BAND, WeatherTrigger.PRESSURE) || collection?.bandType != null
         val coolingDown = locationFailedAt?.let { now() - it in 0 until LOCATION_RETRY_SEC } == true
         return resolvePhoneWeatherPlace(previous, permission, enabled,
             allowActiveFix = shouldRequestActiveWeatherLocation(trigger, foreground, previous != null, bandWaiting, coolingDown),
-            lastKnown = { if (foreground || bandWaiting) manager?.let(::lastKnownLocation)?.coordinates() else null },
+            lastKnown = { manager?.let(::lastKnownLocation)?.coordinates() },
             activeFix = {
                 manager?.let {
                     if (previous == null || collection == null) currentLocation(it)?.coordinates()
@@ -362,13 +365,19 @@ internal class WeatherCoordinator(
         throw failure
     }
 
-    private val locationProviders = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER)
+    private val locationProviders = listOf(
+        LocationManager.FUSED_PROVIDER,
+        LocationManager.GPS_PROVIDER,
+        LocationManager.NETWORK_PROVIDER
+    )
 
     @SuppressLint("MissingPermission")
-    private fun lastKnownLocation(manager: LocationManager): Location? =
-        locationProviders.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+    private fun lastKnownLocation(manager: LocationManager): Location? {
+        val recent = locationProviders.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
             .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos in 0..900_000_000_000L }
-            .maxByOrNull { it.elapsedRealtimeNanos }
+        val accurate = recent.filter { !it.hasAccuracy() || it.accuracy <= 200f }
+        return (if (accurate.isNotEmpty()) accurate else recent).maxByOrNull { it.elapsedRealtimeNanos }
+    }
 
     private suspend fun currentLocationUntilBandRequest(
         manager: LocationManager, collection: WeatherRefreshRequests.Collection
@@ -386,20 +395,29 @@ internal class WeatherCoordinator(
 
     @SuppressLint("MissingPermission")
     private suspend fun currentLocation(manager: LocationManager): Location? {
-        val provider = locationProviders.firstOrNull { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
-            ?: return null
-        val result = withTimeoutOrNull(5000) {
-            suspendCancellableCoroutine { cont ->
-                val cancel = CancellationSignal()
-                cont.invokeOnCancellation { cancel.cancel() }
-                try {
-                    manager.getCurrentLocation(provider, cancel, context.mainExecutor) { fix -> cont.resume(fix) }
-                } catch (_: IllegalArgumentException) {
-                    cont.resume(null)
-                } catch (_: SecurityException) {
-                    cont.resume(null)
+        val enabledProviders = locationProviders.filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+        if (enabledProviders.isEmpty()) {
+            locationFailedAt = now()
+            return null
+        }
+        var result: Location? = null
+        for (provider in enabledProviders) {
+            result = withTimeoutOrNull(4_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val cancel = CancellationSignal()
+                    cont.invokeOnCancellation { cancel.cancel() }
+                    try {
+                        manager.getCurrentLocation(provider, cancel, context.mainExecutor) { fix ->
+                            if (cont.isActive) cont.resume(fix)
+                        }
+                    } catch (_: IllegalArgumentException) {
+                        if (cont.isActive) cont.resume(null)
+                    } catch (_: SecurityException) {
+                        if (cont.isActive) cont.resume(null)
+                    }
                 }
             }
+            if (result != null) break
         }
         locationFailedAt = if (result == null) now() else null
         return result

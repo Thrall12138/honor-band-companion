@@ -274,6 +274,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshBattery(force: Boolean = false) {
+        viewModelScope.launch {
+            repository.refreshBattery(force)
+        }
+    }
+
     fun setScreenAutoLight(enabled: Boolean) {
         viewModelScope.launch {
             val ok = repository.setScreenAutoLight(enabled)
@@ -303,7 +309,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setStressMonitoring(enabled: Boolean) = setHealthSwitch("压力自动检测", enabled, repository::setStressMonitoring)
 
-    fun setScheduleEnabled(enabled: Boolean) = setHealthSwitch("手环日程", enabled, repository::setScheduleEnabled)
+    fun setScheduleEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val ok = repository.setScheduleEnabled(enabled)
+            if (!ok) {
+                _actionMessage.value = "同步日历至手环设置失败"
+                return@launch
+            }
+            if (enabled) {
+                val synced = withContext(Dispatchers.IO) { app.calendarSync.syncNow() }
+                _actionMessage.value = if (synced) "已开启同步日历至手环并完成同步" else "已开启同步日历至手环"
+            } else {
+                _actionMessage.value = "已关闭同步日历至手环"
+            }
+        }
+    }
+
+    fun onCalendarPermissionDenied() {
+        _actionMessage.value = "需要日历读取权限才能同步日程至手环"
+    }
+
+    fun syncCalendarAfterPermission() {
+        viewModelScope.launch {
+            if (metadataState.value.scheduleEnabled == true) {
+                val ok = withContext(Dispatchers.IO) { app.calendarSync.syncNow() }
+                _actionMessage.value = if (ok) "手机日历已同步至手环" else "已授权日历，连接手环后将自动同步"
+            }
+        }
+    }
 
     fun setHeartMonitoring(enabled: Boolean) {
         val settings = metadataState.value

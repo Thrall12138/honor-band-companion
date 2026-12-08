@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal enum class PrimaryOnboardingAction {
     REQUEST_RUNTIME_PERMISSIONS,
+    REQUEST_BACKGROUND_LOCATION,
     OPEN_NOTIFICATION_LISTENER,
     REQUEST_BATTERY_UNRESTRICTED,
     FINISH
@@ -23,23 +24,32 @@ internal data class PermissionSnapshot(
     val bluetoothConnect: Boolean = false,
     val notificationListener: Boolean = false,
     val coarseLocation: Boolean = false,
+    val fineLocation: Boolean = false,
+    val backgroundLocation: Boolean = false,
     val ignoreBatteryOptimizations: Boolean = false
 ) {
+    val weatherLocationGranted: Boolean
+        get() = fineLocation && backgroundLocation
+
     val allGranted: Boolean
-        get() = bluetoothConnect && notificationListener && coarseLocation && ignoreBatteryOptimizations
+        get() = bluetoothConnect && notificationListener && weatherLocationGranted && ignoreBatteryOptimizations
 
     val grantedCount: Int
-        get() = listOf(bluetoothConnect, notificationListener, coarseLocation, ignoreBatteryOptimizations).count { it }
+        get() = listOf(bluetoothConnect, notificationListener, weatherLocationGranted, ignoreBatteryOptimizations).count { it }
 
     val totalCount: Int get() = 4
 
     fun missingRuntimePermissions(): List<String> = buildList {
         if (!bluetoothConnect) add(Manifest.permission.BLUETOOTH_CONNECT)
-        if (!coarseLocation) add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (!fineLocation) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
     }
 
     fun nextPrimaryAction(): PrimaryOnboardingAction = when {
         missingRuntimePermissions().isNotEmpty() -> PrimaryOnboardingAction.REQUEST_RUNTIME_PERMISSIONS
+        !backgroundLocation -> PrimaryOnboardingAction.REQUEST_BACKGROUND_LOCATION
         !notificationListener -> PrimaryOnboardingAction.OPEN_NOTIFICATION_LISTENER
         !ignoreBatteryOptimizations -> PrimaryOnboardingAction.REQUEST_BATTERY_UNRESTRICTED
         else -> PrimaryOnboardingAction.FINISH
@@ -74,8 +84,14 @@ internal fun readPermissionSnapshot(context: Context): PermissionSnapshot {
     val bluetoothGranted = ContextCompat.checkSelfPermission(
         appContext, Manifest.permission.BLUETOOTH_CONNECT
     ) == PackageManager.PERMISSION_GRANTED
-    val locationGranted = ContextCompat.checkSelfPermission(
+    val coarseLocationGranted = ContextCompat.checkSelfPermission(
         appContext, Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    val fineLocationGranted = ContextCompat.checkSelfPermission(
+        appContext, Manifest.permission.ACCESS_FINE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    val backgroundLocationGranted = ContextCompat.checkSelfPermission(
+        appContext, Manifest.permission.ACCESS_BACKGROUND_LOCATION
     ) == PackageManager.PERMISSION_GRANTED
 
     val enabledListenersRaw = runCatching {
@@ -93,7 +109,9 @@ internal fun readPermissionSnapshot(context: Context): PermissionSnapshot {
     return PermissionSnapshot(
         bluetoothConnect = bluetoothGranted,
         notificationListener = notificationGranted,
-        coarseLocation = locationGranted,
+        coarseLocation = coarseLocationGranted,
+        fineLocation = fineLocationGranted,
+        backgroundLocation = backgroundLocationGranted,
         ignoreBatteryOptimizations = batteryIgnoring
     )
 }

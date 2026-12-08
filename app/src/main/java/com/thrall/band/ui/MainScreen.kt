@@ -120,6 +120,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var savedDevicePage by rememberSaveable { mutableStateOf<DevicePage?>(null) }
     val devicePage = when (savedDevicePage) {
         DevicePage.MORE -> null
+        DevicePage.APPS -> DevicePage.SETTINGS
         DevicePage.WEATHER_ENTRY -> DevicePage.WEATHER
         else -> savedDevicePage
     }

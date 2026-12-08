@@ -43,6 +43,7 @@ class CommonUploadEngine(private val transport: BandTransport) {
         const val FILE_TYPE_HWT = 0x01
         const val FILE_TYPE_IMAGE_WF = 0x03
         const val FILE_TYPE_MAGIC_WF = 0x0D
+        const val FILE_TYPE_SCHEDULE = 0x0F
 
         private const val SERVICE = 0x28
         private const val DEFAULT_BLOCK_BYTES = 256
@@ -153,7 +154,9 @@ class CommonUploadEngine(private val transport: BandTransport) {
                 _progress.value = UploadProgress.WaitingRequest
                 if (!transport.ensureConnected()) return@coroutineScope failed("Connection unavailable")
                 if (trigger != null && !trigger()) return@coroutineScope failed("Upload trigger failed")
-                awaitFileRequest(incoming, fileName, fileType, waitFor2801TimeoutMs)
+                if (waitFor2801TimeoutMs > 0L) {
+                    awaitFileRequest(incoming, fileName, fileType, waitFor2801TimeoutMs)
+                }
 
                 _progress.value = UploadProgress.Declaring
                 val declaration = TlvCodec.buildMessage(SERVICE, 0x02) {

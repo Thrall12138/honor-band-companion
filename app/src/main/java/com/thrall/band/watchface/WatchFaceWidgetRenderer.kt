@@ -1,5 +1,6 @@
 package com.thrall.band.watchface
 
+import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -12,96 +13,177 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface: Typeface) {
+internal class WatchFaceWidgetRenderer(
+    private val spec: MagicWfProjectSpec,
+    private val assets: AssetManager
+) {
     private val metrics = WatchFaceMetric.entries.filter { spec.widget(it).enabled }
     private val canvasWidth = spec.widthPx
     private val height = min(WatchFaceMetric.STEPS.defaultRect(spec.widthPx, spec.heightPx).height, spec.widthPx / 8)
         .coerceAtLeast(1)
     private val iconSize = (height - 6).coerceAtLeast(1)
-    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = spec.fontColorArgb
-        strokeWidth = 1.6f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    private val painters = mutableMapOf<Pair<WatchFaceFontStyle, Int>, StylePainter>()
+
+    private inner class StylePainter(val fontStyle: WatchFaceFontStyle, val colorArgb: Int) {
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colorArgb
+            strokeWidth = 1.6f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = colorArgb
+            typeface = resolveWatchFaceTypeface(fontStyle, assets)
+            textSize = height * 0.68f
+            if (fontStyle == WatchFaceFontStyle.OUTLINE) {
+                style = Paint.Style.STROKE
+                strokeWidth = (textSize * 0.055f).coerceAtLeast(1f)
+                strokeJoin = Paint.Join.ROUND
+            }
+            if (spec.showShadow) setShadowLayer(1.5f, 0f, 1f, 0x99000000.toInt())
+        }
+        val baseline = Rect().let { bounds ->
+            text.getTextBounds("0123456789", 0, 10, bounds)
+            (height - bounds.height()) / 2f - bounds.top
+        }
+        val extraPad = if (fontStyle == WatchFaceFontStyle.OUTLINE) 3 else 1
+        val digitWidth = ceil(('0'..'9').maxOf { text.measureText(it.toString()) }).toInt() + extraPad
+
+        fun textWidth(value: String): Int =
+            ceil(text.measureText(value)).toInt().coerceAtLeast(1) + extraPad
+
+        fun drawText(canvas: Canvas, value: String, x: Float, width: Int) {
+            canvas.drawText(value, x + (width - text.measureText(value)) / 2f, baseline, text)
+        }
+
+        fun textBitmap(value: String, width: Int = textWidth(value)): MagicWfBitmap =
+            renderBitmap(width, height) { drawText(it, value, 0f, width) }
     }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-        color = spec.fontColorArgb
-        typeface = roundedTypeface
-        textSize = height * 0.68f
-        if (spec.showShadow) setShadowLayer(1.5f, 0f, 1f, 0x99000000.toInt())
+
+    private fun painterFor(metric: WatchFaceMetric): StylePainter {
+        val widget = spec.widget(metric)
+        val key = widget.fontStyle to widget.resolvedColor(spec.fontColorArgb)
+        return painters.getOrPut(key) { StylePainter(key.first, key.second) }
     }
-    private val baseline = Rect().let { bounds ->
-        text.getTextBounds("0123456789", 0, 10, bounds)
-        (height - bounds.height()) / 2f - bounds.top
-    }
-    private val digitWidth = ceil(('0'..'9').maxOf { text.measureText(it.toString()) }).toInt() + 1
 
     fun componentBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {
         val binding = metric.binding
-        val number = binding.maximumDigits * digitWidth + if (metric == WatchFaceMetric.WEATHER) textWidth("-") else 0
-        val placeholder = if (binding.placeholder) textWidth("--") else 0
-        val width = widgetWidth(binding, maxOf(number, placeholder)).coerceAtMost(canvasWidth)
-        return rect.copy(x = rect.x.coerceIn(0, canvasWidth - width), width = width)
+        val painter = painterFor(metric)
+        val width = if (binding.textOptions.isNotEmpty()) {
+            binding.textOptions.maxOf(painter::textWidth).coerceAtMost(canvasWidth)
+        } else {
+            val number = if (binding.numberValue != null) {
+                binding.maximumDigits * painter.digitWidth + if (metric == WatchFaceMetric.WEATHER) painter.textWidth("-") else 0
+            } else 0
+            val placeholder = if (binding.placeholder) painter.textWidth("--") else 0
+            widgetWidth(binding, maxOf(number, placeholder), painter).coerceAtMost(canvasWidth)
+        }
+        return rect.copy(x = rect.x.coerceIn(0, (canvasWidth - width).coerceAtLeast(0)), width = width)
     }
 
     fun previewBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {
         val binding = metric.binding
-        val width = widgetWidth(binding, binding.sampleNumber.sumOf(::characterWidth))
+        val painter = painterFor(metric)
+        val width = if (binding.textOptions.isNotEmpty()) {
+            painter.textWidth(binding.textOptions[binding.sampleOptionIndex])
+        } else {
+            widgetWidth(binding, binding.sampleNumber.sumOf { characterWidth(it, painter) }, painter)
+        }
         return rect.copy(width = minOf(rect.width, width))
     }
 
-    private fun characterWidth(character: Char) = if (character == '-') textWidth("-") else digitWidth
+    private fun characterWidth(character: Char, painter: StylePainter) =
+        if (character == '-') painter.textWidth("-") else painter.digitWidth
 
-    private fun widgetWidth(binding: WidgetBinding, numberWidth: Int): Int =
-        iconSize + (if (numberWidth > 0) 2 + numberWidth else 0) +
-            (binding.suffix?.let { 2 + textWidth(it) } ?: 0)
+    private fun widgetWidth(binding: WidgetBinding, numberWidth: Int, painter: StylePainter): Int {
+        val iconWidth = if (binding.iconCount > 0) iconSize else 0
+        val gap = if (iconWidth > 0 && numberWidth > 0) 2 else 0
+        return iconWidth + gap + numberWidth + (binding.suffix?.let { 2 + painter.textWidth(it) } ?: 0)
+    }
 
     fun drawPreview(canvas: Canvas, spec: MagicWfProjectSpec) {
         for (metric in metrics) {
             val rect = componentBounds(metric, spec.widget(metric).rect)
             val binding = metric.binding
+            val painter = painterFor(metric)
             canvas.save()
             canvas.translate(rect.x.toFloat(), rect.y.toFloat())
             canvas.clipRect(0, 0, rect.width, rect.height)
-            canvas.save()
-            canvas.translate(0f, 3f)
-            drawIcon(canvas, metric, binding.sampleIcon)
-            canvas.restore()
-            var x = iconSize + 2f
-            for (digit in binding.sampleNumber) {
-                val width = characterWidth(digit)
-                drawText(canvas, digit.toString(), x, width)
-                x += width
+            if (binding.textOptions.isNotEmpty()) {
+                val sampleText = binding.textOptions[binding.sampleOptionIndex]
+                painter.drawText(canvas, sampleText, 0f, rect.width)
+            } else {
+                var x = 0f
+                if (binding.iconCount > 0) {
+                    canvas.save()
+                    canvas.translate(0f, 3f)
+                    drawIcon(canvas, metric, binding.sampleIcon, painter.ink)
+                    canvas.restore()
+                    x = iconSize + 2f
+                }
+                for (digit in binding.sampleNumber) {
+                    val width = characterWidth(digit, painter)
+                    painter.drawText(canvas, digit.toString(), x, width)
+                    x += width
+                }
+                binding.suffix?.let {
+                    val gap = if (x > 0f) 2 else 0
+                    painter.drawText(canvas, it, x + gap, painter.textWidth(it))
+                }
             }
-            binding.suffix?.let { drawText(canvas, it, x + 2, textWidth(it)) }
             canvas.restore()
         }
     }
 
-    fun renderAssets(): MagicWfWidgetAssets? = if (metrics.isEmpty()) null else MagicWfWidgetAssets(
-        digits = if (metrics.any { it.binding.numberValue != null }) ('0'..'9').map {
-            textBitmap(it.toString(), digitWidth)
-        } else emptyList(),
-        icons = metrics.associateWith { metric ->
-            List(metric.binding.iconCount) { state ->
-                renderBitmap(iconSize, iconSize) { drawIcon(it, metric, state) }
+    fun renderAssets(): MagicWfWidgetAssets? {
+        if (metrics.isEmpty()) return null
+        val numberAssetsByStyle = mutableMapOf<Pair<WatchFaceFontStyle, Int>, MagicWfStyledNumberAssets>()
+        val styledNumbers = mutableMapOf<WatchFaceMetric, MagicWfStyledNumberAssets>()
+        for (metric in metrics) {
+            if (metric.binding.numberValue == null) continue
+            val painter = painterFor(metric)
+            val key = painter.fontStyle to painter.colorArgb
+            val needsPlaceholder = metrics.any {
+                it.binding.placeholder && painterFor(it).let { p -> p.fontStyle to p.colorArgb } == key
             }
-        },
-        suffixes = metrics.mapNotNull { metric ->
-            metric.binding.suffix?.let { metric to textBitmap(it) }
-        }.toMap(),
-        placeholder = if (metrics.any { it.binding.placeholder }) textBitmap("--") else null,
-        minus = if (WatchFaceMetric.WEATHER in metrics) textBitmap("-") else null
-    )
+            val needsMinus = metrics.any {
+                it == WatchFaceMetric.WEATHER && painterFor(it).let { p -> p.fontStyle to p.colorArgb } == key
+            }
+            val bundle = numberAssetsByStyle.getOrPut(key) {
+                MagicWfStyledNumberAssets(
+                    digits = ('0'..'9').map { painter.textBitmap(it.toString(), painter.digitWidth) },
+                    placeholder = if (needsPlaceholder) painter.textBitmap("--") else null,
+                    minus = if (needsMinus) painter.textBitmap("-") else null
+                )
+            }
+            styledNumbers[metric] = bundle
+        }
 
-    private fun textWidth(value: String): Int = ceil(text.measureText(value)).toInt().coerceAtLeast(1) + 1
-
-    private fun drawText(canvas: Canvas, value: String, x: Float, width: Int) {
-        canvas.drawText(value, x + (width - text.measureText(value)) / 2f, baseline, text)
+        val icons = metrics.filter { it.binding.iconCount > 0 }.associateWith { metric ->
+            val paint = painterFor(metric).ink
+            List(metric.binding.iconCount) { state ->
+                renderBitmap(iconSize, iconSize) { drawIcon(it, metric, state, paint) }
+            }
+        }
+        val textOptions = metrics.filter { it.binding.selectedTextValue != null }.associateWith { metric ->
+            val painter = painterFor(metric)
+            val optionWidth = metric.binding.textOptions.maxOf(painter::textWidth)
+            metric.binding.textOptions.map { option -> painter.textBitmap(option, optionWidth) }
+        }
+        val suffixes = metrics.mapNotNull { metric ->
+            metric.binding.suffix?.let { suffix -> metric to painterFor(metric).textBitmap(suffix) }
+        }.toMap()
+        val firstBundle = styledNumbers.values.firstOrNull()
+        return MagicWfWidgetAssets(
+            digits = firstBundle?.digits.orEmpty(),
+            icons = icons,
+            suffixes = suffixes,
+            placeholder = firstBundle?.placeholder,
+            minus = firstBundle?.minus,
+            styledNumbers = styledNumbers,
+            textOptions = textOptions
+        )
     }
-
-    private fun textBitmap(value: String, width: Int = textWidth(value)): MagicWfBitmap =
-        renderBitmap(width, height) { drawText(it, value, 0f, width) }
 
     private fun renderBitmap(width: Int, height: Int, draw: (Canvas) -> Unit): MagicWfBitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -115,7 +197,7 @@ internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface
         }
     }
 
-    private fun drawIcon(canvas: Canvas, metric: WatchFaceMetric, state: Int) {
+    private fun drawIcon(canvas: Canvas, metric: WatchFaceMetric, state: Int, ink: Paint) {
         canvas.save()
         canvas.scale(iconSize / 24f, iconSize / 24f)
         ink.style = Paint.Style.FILL
@@ -154,7 +236,7 @@ internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface
                 cubicTo(22f, 13f, 16f, 18f, 12f, 21f)
                 close()
             }, ink)
-            WatchFaceMetric.WEATHER -> drawWeather(canvas, state)
+            WatchFaceMetric.WEATHER -> drawWeather(canvas, state, ink)
             WatchFaceMetric.CALORIES -> canvas.drawPath(Path().apply {
                 moveTo(13f, 2f)
                 cubicTo(18f, 10f, 22f, 12f, 21f, 17f)
@@ -164,12 +246,16 @@ internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface
                 quadTo(14f, 8f, 13f, 2f)
                 close()
             }, ink)
-            WatchFaceMetric.MOON_PHASE -> drawMoon(canvas, state)
+            WatchFaceMetric.MOON_PHASE -> drawMoon(canvas, state, ink)
+            WatchFaceMetric.DATE,
+            WatchFaceMetric.MONTH,
+            WatchFaceMetric.WEEKDAY_CN,
+            WatchFaceMetric.WEEKDAY_EN -> Unit
         }
         canvas.restore()
     }
 
-    private fun drawMoon(canvas: Canvas, state: Int) {
+    private fun drawMoon(canvas: Canvas, state: Int, ink: Paint) {
         ink.style = Paint.Style.STROKE
         canvas.drawCircle(12f, 12f, 8f, ink)
         if (state == 0) return
@@ -189,7 +275,7 @@ internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface
         }, ink)
     }
 
-    private fun drawWeather(canvas: Canvas, state: Int) {
+    private fun drawWeather(canvas: Canvas, state: Int, ink: Paint) {
         ink.style = Paint.Style.STROKE
         when (state) {
             0 -> {
@@ -206,7 +292,7 @@ internal class WatchFaceWidgetRenderer(spec: MagicWfProjectSpec, roundedTypeface
                     canvas.drawLine(12 + 7 * dx, 12 + 7 * dy, 12 + 10 * dx, 12 + 10 * dy, ink)
                 }
             }
-            2 -> drawMoon(canvas, 1)
+            2 -> drawMoon(canvas, 1, ink)
             6 -> {
                 canvas.drawLine(5f, 12f, 19f, 12f, ink)
                 canvas.drawLine(8f, 6f, 16f, 18f, ink)

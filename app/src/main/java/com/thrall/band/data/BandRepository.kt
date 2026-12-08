@@ -1,5 +1,6 @@
 package com.thrall.band.data
 
+import android.os.SystemClock
 import android.util.Log
 import com.thrall.band.ble.BandConnectionManager
 import com.thrall.band.ble.BandSession
@@ -81,6 +82,11 @@ class BandRepository internal constructor(
     private val alarmWrites = Mutex()
     private val findBandCommands = Mutex()
     private val clockWrites = Mutex()
+    private val batteryRefresh = Mutex()
+    @Volatile
+    private var lastBatterySessionGeneration = -1L
+    @Volatile
+    private var lastBatteryRefreshElapsedMs = 0L
     internal suspend fun currentHealthDatabase(): AppDatabase = profiles.database()
 
     private fun <T> observeHealth(read: (BandDao) -> Flow<T>): Flow<T> =
@@ -488,6 +494,42 @@ class BandRepository internal constructor(
         received > 0
     }
 
+    /**
+     * Refreshes the connected band battery level and charge state on demand,
+     * applying a short passive throttle so rapid UI re-entries do not spam BLE.
+     */
+    internal suspend fun refreshBattery(session: BandSession, force: Boolean = false): Boolean {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (!force && session.generation == lastBatterySessionGeneration &&
+            nowMs - lastBatteryRefreshElapsedMs in 0 until 20_000L
+        ) {
+            return true
+        }
+        return batteryRefresh.withLock {
+            if (connectionManager.session.value != session) return@withLock false
+            val lockedNowMs = SystemClock.elapsedRealtime()
+            if (!force && session.generation == lastBatterySessionGeneration &&
+                lockedNowMs - lastBatteryRefreshElapsedMs in 0 until 20_000L
+            ) {
+                return@withLock true
+            }
+            val reply = connectionManager.transportFor(session)
+                .request(SettingProtocol.buildBatteryRequest(), timeoutMs = 3_000L)
+                ?.takeIf { it.isReadableReply() } ?: return@withLock false
+            val battery = SettingProtocol.parseBatteryReply(reply.body) ?: return@withLock false
+            preferences.update { it.copy(batteryPercent = battery.percent, chargeState = battery.chargeState) }
+            lastBatterySessionGeneration = session.generation
+            lastBatteryRefreshElapsedMs = SystemClock.elapsedRealtime()
+            true
+        }
+    }
+
+    /** Refreshes the active session's battery state if a band is currently connected. */
+    suspend fun refreshBattery(force: Boolean = false): Boolean {
+        val session = connectionManager.session.value ?: return false
+        return refreshBattery(session, force)
+    }
+
     private suspend fun writeSetting(request: ByteArray, marker: String, transport: BandTransport = connectionManager): Boolean {
         val pkt = transport.request(request)
         val ok = pkt != null && !pkt.isEncrypted && pkt.errorCode == SettingProtocol.STATUS_SUCCESS
@@ -502,10 +544,7 @@ class BandRepository internal constructor(
         val transport = connectionManager.transportFor(session)
         val threshold = transport.request(HealthProtocol.buildDataReportThresholdRequest(), timeoutMs = 4_000L)
         Log.i(TAG, "SYNC_REPORT_THRESHOLD status=${threshold?.errorCode}")
-        transport.request(SettingProtocol.buildBatteryRequest())?.takeIf { it.isReadableReply() }
-            ?.let { SettingProtocol.parseBatteryReply(it.body) }?.let { battery ->
-                preferences.update { it.copy(batteryPercent = battery.percent, chargeState = battery.chargeState) }
-            }
+        refreshBattery(session, force = true)
         transport.request(SettingProtocol.buildSafeDeviceInfoRequest())?.takeIf { it.isReadableReply() }
             ?.let { SettingProtocol.parseSafeDeviceInfo(it.body) }?.let { info ->
                 preferences.update {
@@ -560,6 +599,9 @@ class BandRepository internal constructor(
             }
             results[dataset] = outcome
             Log.i(TAG, "SYNC_DATASET dataset=$dataset outcome=$outcome")
+        }
+        if (transport.ensureConnected()) {
+            refreshBattery(session, force = true)
         }
         val connected = transport.ensureConnected()
         val health = results.filterKeys { it in healthDatasets }.values

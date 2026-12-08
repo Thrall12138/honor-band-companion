@@ -1,5 +1,9 @@
 package com.thrall.band.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -31,6 +35,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
@@ -42,8 +47,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.thrall.band.ble.ConnectionState
 import com.thrall.band.ble.PairedBand
 import com.thrall.band.ble.normalizeBandAddress
@@ -71,6 +81,7 @@ internal fun DeviceSettingsTab(
         LaunchedEffect(active, connectionState) {
             if (active && connectionState == ConnectionState.READY) {
                 when (page) {
+                    null, DevicePage.MORE -> viewModel.refreshBattery(force = false)
                     DevicePage.HEALTH, DevicePage.OXYGEN, DevicePage.HEART, DevicePage.SETTINGS, DevicePage.APPS ->
                         viewModel.refreshHardwareSwitches()
                     else -> Unit
@@ -116,7 +127,42 @@ internal fun DeviceSettingsTab(
                         onChange = viewModel::setContinuousBloodOxygen)
                 }
                 DevicePage.HEART -> HeartRateSettings(metadata, viewModel)
-                DevicePage.SETTINGS -> {
+                DevicePage.SETTINGS, DevicePage.APPS -> {
+                    val context = LocalContext.current
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var hasCalendarPermission by remember(context) {
+                        mutableStateOf(
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
+                                PackageManager.PERMISSION_GRANTED
+                        )
+                    }
+                    DisposableEffect(lifecycleOwner, context) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                hasCalendarPermission = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.READ_CALENDAR
+                                ) == PackageManager.PERMISSION_GRANTED
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    var pendingEnableAfterPermission by remember { mutableStateOf(false) }
+                    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        hasCalendarPermission = granted
+                        if (granted) {
+                            if (pendingEnableAfterPermission) {
+                                viewModel.setScheduleEnabled(true)
+                            } else {
+                                viewModel.syncCalendarAfterPermission()
+                            }
+                        } else {
+                            viewModel.onCalendarPermissionDenied()
+                        }
+                        pendingEnableAfterPermission = false
+                    }
                     SettingsPanel {
                         SettingToggle("蓝牙断开提醒", metadata.disconnectReminder, onChange = viewModel::setDisconnectReminder)
                         SettingDivider()
@@ -124,14 +170,32 @@ internal fun DeviceSettingsTab(
                         SettingDivider()
                         SettingToggle("手环勿扰模式", metadata.dndEnabled, onChange = viewModel::setDoNotDisturb)
                         SettingDivider()
-                        SettingLink("应用管理") { onNavigate(DevicePage.APPS) }
+                        SettingToggle(
+                            "同步日历至手环",
+                            metadata.scheduleEnabled,
+                            subtitle = "同步手机系统日历近 7 天日程至手环"
+                        ) { enabled ->
+                            if (enabled && !hasCalendarPermission) {
+                                pendingEnableAfterPermission = true
+                                calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                            } else {
+                                viewModel.setScheduleEnabled(enabled)
+                            }
+                        }
+                        if (metadata.scheduleEnabled == true && !hasCalendarPermission) {
+                            SettingDivider()
+                            SettingLink(
+                                "授权读取手机日历",
+                                subtitle = "尚未授予日历权限，当前无法向手环推送日程"
+                            ) {
+                                pendingEnableAfterPermission = false
+                                calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                            }
+                        }
                     }
                     val syncingGoals by viewModel.isSyncingGoals.collectAsState()
                     TimeSettingsCard(metadata, viewModel::syncTime, viewModel::setTimeDisplayFormat)
                     DailyRingGoalsCard(metadata, syncingGoals, viewModel::syncGoalsToBand)
-                }
-                DevicePage.APPS -> SettingsPanel {
-                    SettingToggle("手环日程", metadata.scheduleEnabled, subtitle = "管理穿戴设备上的日程开关", onChange = viewModel::setScheduleEnabled)
                 }
                 DevicePage.NOTIFICATIONS -> NotificationSettings(metadata, viewModel)
                 DevicePage.WEATHER, DevicePage.WEATHER_ENTRY ->

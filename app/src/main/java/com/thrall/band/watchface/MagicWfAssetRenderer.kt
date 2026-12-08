@@ -102,8 +102,6 @@ class WatchFaceAssetStore(private val context: Context) {
 }
 
 class MagicWfAssetRenderer(private val context: Context, private val assetStore: WatchFaceAssetStore) {
-    private val roundedTypeface by lazy { roundedWatchFaceTypeface(context.assets) }
-
     suspend fun render(spec: MagicWfProjectSpec): RenderedProjectFiles = withContext(Dispatchers.Default) {
         val w = spec.widthPx.coerceAtLeast(1)
         val h = spec.heightPx.coerceAtLeast(1)
@@ -126,7 +124,7 @@ class MagicWfAssetRenderer(private val context: Context, private val assetStore:
                 bitmaps.add(bitmap)
                 bitmap.takeIf { it.hasVisiblePixels() }
             }
-            val widgets = WatchFaceWidgetRenderer(spec, roundedTypeface)
+            val widgets = WatchFaceWidgetRenderer(spec, context.assets)
 
             val preview = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also(bitmaps::add)
             val canvas = Canvas(preview)

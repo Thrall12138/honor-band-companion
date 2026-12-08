@@ -47,20 +47,40 @@ class OnboardingPermissionLogicTest {
     fun snapshotComputesCountsMissingPermissionsAndNextPrimaryAction() {
         val none = PermissionSnapshot()
         assertFalse(none.allGranted)
+        assertFalse(none.weatherLocationGranted)
         assertEquals(0, none.grantedCount)
         assertEquals(4, none.totalCount)
         assertEquals(
-            listOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_COARSE_LOCATION),
+            listOf(
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ),
             none.missingRuntimePermissions()
         )
         assertEquals(PrimaryOnboardingAction.REQUEST_RUNTIME_PERMISSIONS, none.nextPrimaryAction())
 
-        val runtimeOnly = PermissionSnapshot(bluetoothConnect = true, coarseLocation = true)
-        assertEquals(2, runtimeOnly.grantedCount)
-        assertTrue(runtimeOnly.missingRuntimePermissions().isEmpty())
-        assertEquals(PrimaryOnboardingAction.OPEN_NOTIFICATION_LISTENER, runtimeOnly.nextPrimaryAction())
+        val coarseOnly = PermissionSnapshot(bluetoothConnect = true, coarseLocation = true)
+        assertFalse(coarseOnly.weatherLocationGranted)
+        assertEquals(1, coarseOnly.grantedCount)
+        assertEquals(PrimaryOnboardingAction.REQUEST_RUNTIME_PERMISSIONS, coarseOnly.nextPrimaryAction())
 
-        val needBattery = runtimeOnly.copy(notificationListener = true)
+        val fineWithoutBackground = PermissionSnapshot(
+            bluetoothConnect = true,
+            coarseLocation = true,
+            fineLocation = true
+        )
+        assertFalse(fineWithoutBackground.weatherLocationGranted)
+        assertEquals(1, fineWithoutBackground.grantedCount)
+        assertTrue(fineWithoutBackground.missingRuntimePermissions().isEmpty())
+        assertEquals(PrimaryOnboardingAction.REQUEST_BACKGROUND_LOCATION, fineWithoutBackground.nextPrimaryAction())
+
+        val runtimeAndBackground = fineWithoutBackground.copy(backgroundLocation = true)
+        assertTrue(runtimeAndBackground.weatherLocationGranted)
+        assertEquals(2, runtimeAndBackground.grantedCount)
+        assertEquals(PrimaryOnboardingAction.OPEN_NOTIFICATION_LISTENER, runtimeAndBackground.nextPrimaryAction())
+
+        val needBattery = runtimeAndBackground.copy(notificationListener = true)
         assertEquals(3, needBattery.grantedCount)
         assertEquals(PrimaryOnboardingAction.REQUEST_BATTERY_UNRESTRICTED, needBattery.nextPrimaryAction())
 
@@ -73,11 +93,13 @@ class OnboardingPermissionLogicTest {
     @Test
     fun firstRunOnboardingVisibilityDependsOnCompletionAndPermissions() {
         val none = PermissionSnapshot()
-        val partial = PermissionSnapshot(bluetoothConnect = true, notificationListener = true)
+        val partial = PermissionSnapshot(bluetoothConnect = true, notificationListener = true, fineLocation = true)
         val all = PermissionSnapshot(
             bluetoothConnect = true,
             notificationListener = true,
             coarseLocation = true,
+            fineLocation = true,
+            backgroundLocation = true,
             ignoreBatteryOptimizations = true
         )
 

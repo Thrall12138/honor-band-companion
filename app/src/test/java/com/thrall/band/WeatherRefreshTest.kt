@@ -24,6 +24,7 @@ import com.thrall.band.weather.bandForecastHours
 import com.thrall.band.weather.decodeWeatherPlace
 import com.thrall.band.weather.encodeWeatherPlace
 import com.thrall.band.weather.hasWeatherDay
+import com.thrall.band.weather.hasRequiredWeatherLocationPermission
 import com.thrall.band.weather.mergeWeatherForecasts
 import com.thrall.band.weather.needsWeatherFetch
 import com.thrall.band.weather.parseQWeather
@@ -305,6 +306,35 @@ class WeatherRefreshTest {
         assertEquals(0.06, moved.place.latitude, 0.0)
         assertFalse(shouldRequestActiveWeatherLocation(WeatherTrigger.PAGE, true, true, false, true))
         assertTrue(shouldRequestActiveWeatherLocation(WeatherTrigger.MANUAL, true, true, false, true))
+    }
+
+    @Test
+    fun preciseBackgroundLocationIsRequiredAndAllowsBackgroundActiveUpdates() = runTest {
+        assertFalse(hasRequiredWeatherLocationPermission(fineLocation = false, backgroundLocation = false))
+        assertFalse(hasRequiredWeatherLocationPermission(fineLocation = true, backgroundLocation = false))
+        assertFalse(hasRequiredWeatherLocationPermission(fineLocation = false, backgroundLocation = true))
+        assertTrue(hasRequiredWeatherLocationPermission(fineLocation = true, backgroundLocation = true))
+
+        assertTrue(shouldRequestActiveWeatherLocation(WeatherTrigger.CONNECT, foreground = false, hasPrevious = true, bandWaiting = false, coolingDown = false))
+        assertTrue(shouldRequestActiveWeatherLocation(WeatherTrigger.POWER, foreground = false, hasPrevious = true, bandWaiting = false, coolingDown = false))
+        assertTrue(shouldRequestActiveWeatherLocation(WeatherTrigger.BAND, foreground = false, hasPrevious = false, bandWaiting = true, coolingDown = false))
+
+        var lookupCount = 0
+        val near = resolvePhoneWeatherPlace(place, permission = true, enabled = true, allowActiveFix = true,
+            lastKnown = { 0.004 to 0.0 }, activeFix = { null }) { _, _ ->
+            lookupCount++
+            place
+        }
+        assertEquals(place, near.place)
+        assertEquals(0, lookupCount)
+
+        val nearbyShift = resolvePhoneWeatherPlace(place, permission = true, enabled = true, allowActiveFix = true,
+            lastKnown = { 0.02 to 0.0 }, activeFix = { null }) { lat, lon ->
+            lookupCount++
+            place.copy(latitude = lat, longitude = lon)
+        }
+        assertEquals(0.02, nearbyShift.place.latitude, 0.0)
+        assertEquals(1, lookupCount)
     }
 
     private fun snapshot(

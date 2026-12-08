@@ -78,15 +78,14 @@ internal enum class DevicePage(val title: String) {
     FIND("查找设备"),
     OXYGEN("血氧自动检测"),
     HEART("连续测量心率"),
-    APPS("应用管理"),
     WEATHER_GUIDE("和风天气配置教程"),
     // Retained for navigation state saved by earlier versions.
+    APPS(""),
     WEATHER_ENTRY(""),
     MORE("");
 
     fun parent(): DevicePage? = when (this) {
         OXYGEN, HEART -> HEALTH
-        APPS -> SETTINGS
         WEATHER_ENTRY, WEATHER_GUIDE -> WEATHER
         else -> null
     }

@@ -1,6 +1,7 @@
 package com.thrall.band.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +18,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,21 +34,71 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.thrall.band.data.DeviceMetadataUiState
 import kotlin.math.roundToInt
+
+private fun readWeatherLocationState(context: Context): Pair<Boolean, Boolean> {
+    val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    val background = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    return fine to background
+}
 
 @Composable
 internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: MainViewModel, openGuide: () -> Unit) {
     val config by viewModel.weatherSettings.collectAsState()
     val online by viewModel.onlineWeather.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var editing by remember { mutableStateOf(false) }
-    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) viewModel.checkWeatherAfterLocationPermission()
+    var locationPermissions by remember(context) { mutableStateOf(readWeatherLocationState(context)) }
+    val hasFineLocation = locationPermissions.first
+    val hasBackgroundLocation = locationPermissions.second
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val previousReady = locationPermissions.first && locationPermissions.second
+                val latest = readWeatherLocationState(context)
+                locationPermissions = latest
+                if (!previousReady && latest.first && latest.second) {
+                    viewModel.checkWeatherAfterLocationPermission()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val backgroundPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val latest = readWeatherLocationState(context).let { it.first to (it.second || granted) }
+        locationPermissions = latest
+        if (latest.first && latest.second) {
+            viewModel.checkWeatherAfterLocationPermission()
+        }
+    }
+    val finePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val latest = readWeatherLocationState(context)
+        locationPermissions = latest
+        if (latest.first && !latest.second) {
+            backgroundPermission.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        } else if (latest.first && latest.second) {
+            viewModel.checkWeatherAfterLocationPermission()
+        }
     }
     fun requestLocationIfNeeded() {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            locationPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val (fine, background) = readWeatherLocationState(context)
+        locationPermissions = fine to background
+        if (!fine) {
+            finePermission.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+        } else if (!background) {
+            backgroundPermission.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
         }
     }
     SettingsPanel {
@@ -57,6 +109,18 @@ internal fun OnlineWeatherSettings(metadata: DeviceMetadataUiState, viewModel: M
         SettingDivider()
         SettingLink("和风天气设置", if (config.hasCredential) if (config.usePhoneLocation) "手机位置" else config.city else "待配置") {
             editing = true
+        }
+        if (metadata.weatherPushEnabled && config.usePhoneLocation && !(hasFineLocation && hasBackgroundLocation)) {
+            SettingDivider()
+            SettingLink(
+                title = if (!hasFineLocation) "授权精确位置权限" else "开启「始终允许」后台定位",
+                subtitle = if (!hasFineLocation) {
+                    "天气定位要求开启精确位置并始终允许后台访问"
+                } else {
+                    "请在系统定位设置中选择「始终允许」，以便后台更新天气"
+                },
+                onClick = ::requestLocationIfNeeded
+            )
         }
         SettingDivider()
         SettingLink(

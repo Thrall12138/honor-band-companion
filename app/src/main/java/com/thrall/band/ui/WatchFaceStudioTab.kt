@@ -110,7 +110,6 @@ import com.thrall.band.watchface.WatchFaceProjectConfigCodec
 import com.thrall.band.watchface.defaultWatchFaceGradient
 import com.thrall.band.watchface.parseWatchFaceColor
 import com.thrall.band.watchface.watchFaceColorHex
-import com.thrall.band.watchface.roundedWatchFaceTypeface
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -305,11 +304,17 @@ internal fun WatchFaceStudioTab(
                             enabled = !state.isImporting
                         ) { Text("新建") }
                     }
-                    WidgetControls(spec, onSelect = { selectedMetric = it }) { metric, enabled ->
+                    WidgetControls(spec, selectedMetric, onSelect = { selectedMetric = it }) { metric, enabled ->
                         val current = state.spec
                         state.spec = current.withWidget(metric, current.widget(metric).copy(enabled = enabled))
                         if (enabled || selectedMetric == metric) selectedMetric = if (enabled) metric else null
                     }
+                    WidgetStyleControls(
+                        spec = spec,
+                        selectedMetric = selectedMetric,
+                        onSelectMetric = { selectedMetric = it },
+                        onChange = { state.spec = it }
+                    )
                     AssetControls(
                         spec = spec,
                         enabled = canEditAssets,
@@ -464,12 +469,13 @@ private fun StudioHint(text: String) {
 @Composable
 private fun WidgetControls(
     spec: MagicWfProjectSpec,
+    selectedMetric: WatchFaceMetric?,
     onSelect: (WatchFaceMetric?) -> Unit,
     onToggle: (WatchFaceMetric, Boolean) -> Unit
 ) {
     Text("数据组件", style = MaterialTheme.typography.titleMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = true, onClick = { onSelect(null) }, label = { Text("时间") })
+        FilterChip(selected = selectedMetric == null, onClick = { onSelect(null) }, label = { Text("时间") })
         for (metric in WatchFaceMetric.entries) {
             val enabled = spec.widget(metric).enabled
             FilterChip(
@@ -485,6 +491,141 @@ private fun WidgetControls(
             )
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WidgetStyleControls(
+    spec: MagicWfProjectSpec,
+    selectedMetric: WatchFaceMetric?,
+    onSelectMetric: (WatchFaceMetric) -> Unit,
+    onChange: (MagicWfProjectSpec) -> Unit
+) {
+    val enabledMetrics = WatchFaceMetric.entries.filter { spec.widget(it).enabled }
+    if (enabledMetrics.isEmpty()) return
+    val activeMetric = selectedMetric?.takeIf { spec.widget(it).enabled } ?: enabledMetrics.first()
+    val activeWidget = spec.widget(activeMetric)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("组件样式", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+        if (enabledMetrics.size > 1) {
+            TextButton(onClick = {
+                var updated = spec
+                for (metric in enabledMetrics) {
+                    updated = updated.withWidget(
+                        metric,
+                        updated.widget(metric).copy(fontStyle = activeWidget.fontStyle, colorArgb = activeWidget.colorArgb)
+                    )
+                }
+                onChange(updated)
+            }) { Text("应用到全部组件") }
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (metric in enabledMetrics) {
+            FilterChip(
+                selected = metric == activeMetric,
+                onClick = { onSelectMetric(metric) },
+                label = { Text(metric.label) }
+            )
+        }
+    }
+    Text("${activeMetric.label}字体", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        WatchFaceFontStyle.entries.forEach { style ->
+            FilterChip(
+                selected = activeWidget.fontStyle == style,
+                onClick = { onChange(spec.withWidget(activeMetric, activeWidget.copy(fontStyle = style))) },
+                label = { Text(style.label) }
+            )
+        }
+    }
+    WidgetColorControls(
+        projectId = spec.projectId,
+        metric = activeMetric,
+        clockColorArgb = spec.fontColorArgb,
+        widgetColorArgb = activeWidget.colorArgb,
+        onColorChange = { nextColor ->
+            onChange(spec.withWidget(activeMetric, activeWidget.copy(colorArgb = nextColor)))
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WidgetColorControls(
+    projectId: String,
+    metric: WatchFaceMetric,
+    clockColorArgb: Int,
+    widgetColorArgb: Int?,
+    onColorChange: (Int?) -> Unit
+) {
+    val effectiveColor = widgetColorArgb ?: clockColorArgb
+    val currentHex = watchFaceColorHex(effectiveColor)
+    var input by rememberSaveable(projectId, metric, currentHex, widgetColorArgb) {
+        mutableStateOf(if (widgetColorArgb == null || widgetColorArgb in fontColors) "" else currentHex)
+    }
+    var invalid by rememberSaveable(projectId, metric, currentHex, widgetColorArgb) { mutableStateOf(false) }
+    Text("${metric.label}颜色", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = widgetColorArgb == null,
+            onClick = {
+                input = ""
+                invalid = false
+                onColorChange(null)
+            },
+            label = { Text("与时钟相同") }
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (color in fontColors) {
+            val selected = widgetColorArgb == color
+            Box(
+                modifier = Modifier.size(44.dp).clip(CircleShape)
+                    .selectable(selected, role = Role.RadioButton, onClick = {
+                        input = ""
+                        invalid = false
+                        onColorChange(color)
+                    })
+                    .semantics { contentDescription = watchFaceColorHex(color) },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier.size(34.dp)
+                        .border(
+                            if (selected) 2.dp else 1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            CircleShape
+                        )
+                        .padding(4.dp)
+                        .background(Color(color), CircleShape)
+                )
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = input,
+            onValueChange = { input = it.take(16); invalid = false },
+            modifier = Modifier.weight(1f),
+            label = { Text("组件自定义 HEX") },
+            placeholder = { Text("#RRGGBB") },
+            singleLine = true,
+            isError = invalid
+        )
+        OutlinedButton(
+            onClick = {
+                val color = parseWatchFaceColor(input)
+                invalid = color == null
+                if (color != null) {
+                    input = watchFaceColorHex(color)
+                    onColorChange(color)
+                }
+            },
+            enabled = input.isNotBlank()
+        ) { Text("应用") }
+    }
+    if (invalid) Text("请输入六位十六进制颜色，例如 #65E0C0", color = MaterialTheme.colorScheme.error)
 }
 
 private data class PreviewTarget(val metric: WatchFaceMetric?, val rect: RectSpec, val visible: RectSpec = rect)
@@ -507,10 +648,9 @@ private fun WatchPreview(
     ) {
         WatchFaceClockRenderer(spec, assets)
     }
-    val roundedTypeface = remember(assets) { roundedWatchFaceTypeface(assets) }
     val enabledMetrics = spec.widgets.filterValues { it.enabled }.keys
-    val widgets = remember(spec.widthPx, spec.heightPx, enabledMetrics, spec.fontColorArgb, spec.showShadow, roundedTypeface) {
-        WatchFaceWidgetRenderer(spec, roundedTypeface)
+    val widgets = remember(assets, spec.widthPx, spec.heightPx, spec.widgets, spec.fontColorArgb, spec.showShadow) {
+        WatchFaceWidgetRenderer(spec, assets)
     }
     val targets = buildList {
         add(PreviewTarget(null, spec.timeRect))

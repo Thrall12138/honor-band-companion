@@ -7,6 +7,7 @@ import java.util.Locale
 data class RectSpec(val x: Int, val y: Int, val width: Int, val height: Int)
 
 enum class WatchFaceFontStyle(val label: String) {
+    NORMAL("正常"),
     ROUND_SANS("圆体"),
     SERIF_EDITORIAL("衬线"),
     MONO_TECH("等宽"),
@@ -29,18 +30,29 @@ enum class WatchFaceMetric(val label: String) {
     HEART_RATE("心率"),
     WEATHER("天气"),
     CALORIES("热量"),
-    MOON_PHASE("月相");
+    MOON_PHASE("月相"),
+    DATE("日期"),
+    MONTH("月份"),
+    WEEKDAY_CN("中文星期"),
+    WEEKDAY_EN("英文星期");
 
     fun defaultRect(canvasWidth: Int, canvasHeight: Int): RectSpec {
         val width = (canvasWidth * 42 / 100).coerceAtLeast(1)
         val height = (canvasHeight * 7 / 100).coerceAtLeast(1)
-        val x = canvasWidth * (8 + (ordinal % 2) * 48) / 100
-        val y = canvasHeight * (40 + (ordinal / 2) * 12) / 100
+        val x = (canvasWidth * (8 + (ordinal % 2) * 48) / 100).coerceIn(0, (canvasWidth - width).coerceAtLeast(0))
+        val y = (canvasHeight * (40 + (ordinal / 2) * 12) / 100).coerceIn(0, (canvasHeight - height).coerceAtLeast(0))
         return RectSpec(x, y, width, height)
     }
 }
 
-data class WatchFaceWidgetSpec(val enabled: Boolean, val rect: RectSpec)
+data class WatchFaceWidgetSpec(
+    val enabled: Boolean,
+    val rect: RectSpec,
+    val fontStyle: WatchFaceFontStyle = WatchFaceFontStyle.NORMAL,
+    val colorArgb: Int? = null
+) {
+    fun resolvedColor(clockColorArgb: Int): Int = colorArgb ?: clockColorArgb
+}
 
 private val rgbHex = Regex("[0-9a-fA-F]{6}")
 
@@ -159,7 +171,23 @@ object WatchFaceProjectConfigCodec {
                                     coordinates.int("width"), coordinates.int("height")
                                 )
                             }
-                            put(metric, WatchFaceWidgetSpec(widget.bool("enabled", false), bounds))
+                            val fontStyle = widget.read("fontStyle", WatchFaceFontStyle.NORMAL) { value ->
+                                if (value == null) WatchFaceFontStyle.NORMAL
+                                else enumValueOf<WatchFaceFontStyle>(value as? String ?: invalidJson())
+                            }
+                            val colorArgb = widget.read<Int?>("colorArgb", null) { value ->
+                                if (value == null) null
+                                else (value as? JsonNumber)?.text?.toIntOrNull() ?: invalidJson()
+                            }
+                            put(
+                                metric,
+                                WatchFaceWidgetSpec(
+                                    enabled = widget.bool("enabled", false),
+                                    rect = bounds,
+                                    fontStyle = fontStyle,
+                                    colorArgb = colorArgb
+                                )
+                            )
                         }
                     }
                 }
@@ -181,7 +209,12 @@ object WatchFaceProjectConfigCodec {
             when (value) {
                 is String -> appendQuoted(value)
                 is RectSpec -> appendObject("x" to value.x, "y" to value.y, "width" to value.width, "height" to value.height)
-                is WatchFaceWidgetSpec -> appendObject("enabled" to value.enabled, "rect" to value.rect)
+                is WatchFaceWidgetSpec -> appendObject(
+                    "enabled" to value.enabled,
+                    "rect" to value.rect,
+                    "fontStyle" to value.fontStyle.name,
+                    "colorArgb" to value.colorArgb
+                )
                 is Map<*, *> -> appendObject(*value.entries.map { it.key.toString() to it.value }.toTypedArray())
                 else -> append(value)
             }

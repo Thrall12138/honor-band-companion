@@ -151,6 +151,7 @@ object MagicWfBinaryCompiler {
         val rect: RectSpec,
         val binding: WidgetBinding,
         val icons: List<String>,
+        val textOptions: List<String>,
         val digits: List<String>,
         val suffix: String?,
         val placeholder: String?,
@@ -165,20 +166,47 @@ object MagicWfBinaryCompiler {
         val enabled = WatchFaceMetric.entries.filter { spec.widget(it).enabled }
         if (enabled.isEmpty()) return emptyList()
         requireNotNull(assets) { "Enabled widgets require bitmap resources" }
-        require(enabled.none { it.binding.numberValue != null } || assets.digits.size == 10)
+        val needsLegacyDigits = enabled.any { it.binding.numberValue != null && it !in assets.styledNumbers }
+        require(!needsLegacyDigits || assets.digits.size == 10)
         fun add(bitmap: MagicWfBitmap): String {
             bitmaps.add(bitmap)
             return resourceName(bitmaps.size)
         }
-        val digits = assets.digits.map(::add)
-        val placeholder = assets.placeholder?.let(::add)
-        val minus = assets.minus?.let(::add)
+        val legacyDigits = if (needsLegacyDigits) assets.digits.map(::add) else emptyList()
+        val legacyPlaceholder = if (needsLegacyDigits) assets.placeholder?.let(::add) else null
+        val legacyMinus = if (needsLegacyDigits) assets.minus?.let(::add) else null
+        val styledCache = mutableMapOf<MagicWfStyledNumberAssets, Triple<List<String>, String?, String?>>()
+        fun numberResources(metric: WatchFaceMetric): Triple<List<String>, String?, String?> {
+            val styled = assets.styledNumbers[metric]
+                ?: return Triple(legacyDigits, legacyPlaceholder, legacyMinus)
+            return styledCache.getOrPut(styled) {
+                Triple(styled.digits.map(::add), styled.placeholder?.let(::add), styled.minus?.let(::add))
+            }
+        }
+
         return enabled.map { metric ->
             val binding = metric.binding
-            val icons = assets.icons.getValue(metric)
-            require(icons.size == binding.iconCount) { "Wrong number of icon states for $metric" }
+            val icons = if (binding.iconCount > 0) {
+                val metricIcons = assets.icons.getValue(metric)
+                require(metricIcons.size == binding.iconCount) { "Wrong number of icon states for $metric" }
+                metricIcons.map(::add)
+            } else {
+                emptyList()
+            }
+            val optionRes = if (binding.selectedTextValue != null) {
+                val options = assets.textOptions.getValue(metric)
+                require(options.size == binding.textOptions.size) { "Wrong number of text options for $metric" }
+                options.map(::add)
+            } else {
+                emptyList()
+            }
+            val (digits, placeholder, minus) = if (binding.numberValue != null) {
+                numberResources(metric)
+            } else {
+                Triple(emptyList(), null, null)
+            }
             WidgetResources(
-                spec.widget(metric).rect, binding, icons.map(::add), digits,
+                spec.widget(metric).rect, binding, icons, optionRes, digits,
                 suffix = binding.suffix?.let { add(assets.suffixes.getValue(metric)) },
                 placeholder = if (binding.placeholder) requireNotNull(placeholder) else null,
                 minus = if (metric == WatchFaceMetric.WEATHER) requireNotNull(minus) else null
@@ -187,7 +215,7 @@ object MagicWfBinaryCompiler {
     }
 
     private fun ProtoWriter.writeWidget(index: Int, widget: WidgetResources) {
-        val (rect, binding, icons, digits, suffix, placeholder, minus) = widget
+        val (rect, binding, icons, textOptions, digits, suffix, placeholder, minus) = widget
         int(1, index)
         int(2, 0)
         rect(5, rect)
@@ -196,14 +224,23 @@ object MagicWfBinaryCompiler {
             int(2, 16) // LINE_LAYER
             int(13, 0)
             rect(14, rect)
-            message(15) {
-                val valueType = binding.iconValue
-                if (valueType != null) writeDigitLayer(0, icons, valueType, relativeY = 3)
-                else writeSingleResLayer(0, icons.single(), lineChild = true, relativeY = 3)
+            var childIndex = 0
+            if (icons.isNotEmpty()) {
+                message(15) {
+                    val valueType = binding.iconValue
+                    if (valueType != null) writeDigitLayer(childIndex++, icons, valueType, relativeY = 3)
+                    else writeSingleResLayer(childIndex++, icons.single(), lineChild = true, relativeY = 3)
+                }
+            }
+            binding.selectedTextValue?.let { valueType ->
+                message(15) {
+                    writeDigitLayer(childIndex++, textOptions, valueType, relativeY = 0)
+                }
             }
             binding.numberValue?.let { valueType ->
+                val relativeX = if (icons.isNotEmpty()) 2 else 0
                 message(15) {
-                    int(1, 1)
+                    int(1, childIndex++)
                     int(2, 3) // COMBINED_RES
                     message(6) {
                         digits.forEach { string(1, it) }
@@ -212,13 +249,13 @@ object MagicWfBinaryCompiler {
                         int(4, 0)
                         int(5, valueType)
                         minus?.let { string(6, it) }
-                        point(10, 2, 0)
+                        point(10, relativeX, 0)
                     }
                 }
             }
-            suffix?.let { message(15) { writeSingleResLayer(2, it, lineChild = true, relativeX = 2) } }
+            suffix?.let { message(15) { writeSingleResLayer(childIndex++, it, lineChild = true, relativeX = 2) } }
         }
-        int(8, binding.containerType)
+        binding.containerType?.let { int(8, it) }
     }
 
     private fun ProtoWriter.writeTimeElement(spec: MagicWfProjectSpec, digitStart: Int) {

@@ -68,9 +68,11 @@ internal class BandSyncCoordinator(
 
     fun onForeground(scope: CoroutineScope) {
         val work = active.value ?: return
-        if (connection.session.value != work.session || work.hasMotionWork()) return
+        if (connection.session.value != work.session) return
         scope.launch {
-            if (!connection.transportFor(work.session).ensureConnected() || !work.beginForegroundCheck()) return@launch
+            if (!connection.transportFor(work.session).ensureConnected()) return@launch
+            repository.refreshBattery(work.session, force = false)
+            if (work.hasMotionWork() || !work.beginForegroundCheck()) return@launch
             try {
                 val decision = repository.checkForegroundSteps(work.session)
                 Log.i("BandCompanion", "FOREGROUND_STEPS decision=$decision")
