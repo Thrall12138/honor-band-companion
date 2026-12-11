@@ -107,6 +107,7 @@ import com.thrall.band.watchface.WatchFaceClockRenderer
 import com.thrall.band.watchface.WatchFaceFontStyle
 import com.thrall.band.watchface.WatchFaceMetric
 import com.thrall.band.watchface.WatchFaceWidgetRenderer
+import com.thrall.band.watchface.widgetSizePercentRange
 import com.thrall.band.watchface.clockWeightRange
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
 import com.thrall.band.watchface.clampControlOrigin
@@ -550,7 +551,7 @@ private fun WidgetStyleControls(
                     )
                 }
                 onChange(updated)
-            }) { Text("应用到全部组件") }
+            }) { Text("同步字体和颜色") }
         }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -570,6 +571,16 @@ private fun WidgetStyleControls(
         canvasHeight = spec.heightPx
     ) { nx, ny ->
         onChange(spec.withWidget(activeMetric, activeWidget.copy(rect = boundedRect.copy(x = nx, y = ny))))
+    }
+    StudioSlider(
+        "${activeMetric.label}大小  ${activeWidget.sizePercent}%",
+        activeWidget.sizePercent.toFloat(),
+        widgetSizePercentRange.first.toFloat()..widgetSizePercentRange.last.toFloat()
+    ) { size ->
+        val percent = size.roundToInt()
+        if (percent != activeWidget.sizePercent) {
+            onChange(spec.withWidget(activeMetric, activeWidget.copy(sizePercent = percent)))
+        }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("${activeMetric.label}字体", style = MaterialTheme.typography.labelLarge)

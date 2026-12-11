@@ -23,6 +23,7 @@ enum class BackdropPreset { OCEAN_NIGHT, SUNSET_GLOW, FOREST_MIST, CARBON_MINIMA
 
 internal val defaultWatchFaceGradient = 0xff10213d.toInt() to 0xff206880.toInt()
 internal val clockWeightRange = -3..3
+internal val widgetSizePercentRange = 50..200
 
 enum class WatchFaceMetric(val label: String) {
     STEPS("步数"),
@@ -50,7 +51,8 @@ data class WatchFaceWidgetSpec(
     val rect: RectSpec,
     val fontStyle: WatchFaceFontStyle = WatchFaceFontStyle.NORMAL,
     val colorArgb: Int? = null,
-    val customFontPath: String? = null
+    val customFontPath: String? = null,
+    val sizePercent: Int = 100
 ) {
     fun resolvedColor(clockColorArgb: Int): Int = colorArgb ?: clockColorArgb
 }
@@ -200,7 +202,8 @@ object WatchFaceProjectConfigCodec {
                                     rect = bounds,
                                     fontStyle = fontStyle,
                                     colorArgb = colorArgb,
-                                    customFontPath = widget.path("customFontPath")
+                                    customFontPath = widget.path("customFontPath"),
+                                    sizePercent = widget.int("sizePercent", 100).coerceIn(widgetSizePercentRange)
                                 )
                             )
                         }
@@ -229,7 +232,8 @@ object WatchFaceProjectConfigCodec {
                     "rect" to value.rect,
                     "fontStyle" to value.fontStyle.name,
                     "colorArgb" to value.colorArgb,
-                    "customFontPath" to value.customFontPath
+                    "customFontPath" to value.customFontPath,
+                    "sizePercent" to value.sizePercent.coerceIn(widgetSizePercentRange)
                 )
                 is Map<*, *> -> appendObject(*value.entries.map { it.key.toString() to it.value }.toTypedArray())
                 else -> append(value)

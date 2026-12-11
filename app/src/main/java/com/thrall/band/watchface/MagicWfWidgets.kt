@@ -38,8 +38,8 @@ internal val WatchFaceMetric.binding: WidgetBinding
             containerType = null,
             iconCount = 0,
             selectedTextValue = 51,
-            textOptions = (1..12).map { "%02d".format(Locale.ROOT, it) },
-            sampleOptionIndex = 11
+            // Reserve index 0 so a 1-based month can address January through December.
+            textOptions = listOf("01") + (1..12).map { "%02d".format(Locale.ROOT, it) }
         )
         WatchFaceMetric.WEEKDAY_CN -> WidgetBinding(
             containerType = null,

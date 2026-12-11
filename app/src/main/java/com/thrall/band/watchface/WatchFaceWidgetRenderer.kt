@@ -9,9 +9,11 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal class WatchFaceWidgetRenderer(
@@ -20,19 +22,24 @@ internal class WatchFaceWidgetRenderer(
 ) {
     private val metrics = WatchFaceMetric.entries.filter { spec.widget(it).enabled }
     private val canvasWidth = spec.widthPx
-    private val height = min(WatchFaceMetric.STEPS.defaultRect(spec.widthPx, spec.heightPx).height, spec.widthPx / 8)
+    private val baseHeight = min(WatchFaceMetric.STEPS.defaultRect(spec.widthPx, spec.heightPx).height, spec.widthPx / 8)
         .coerceAtLeast(1)
-    private val iconSize = (height - 6).coerceAtLeast(1)
+    private val previewMonth = LocalDate.now().monthValue
     private data class WidgetStyleKey(
         val fontStyle: WatchFaceFontStyle,
         val customFontPath: String?,
-        val colorArgb: Int
+        val colorArgb: Int,
+        val height: Int
     )
 
     private val painters = mutableMapOf<WidgetStyleKey, StylePainter>()
+    private val widgetPainters = mutableMapOf<WatchFaceMetric, StylePainter>()
 
     private inner class StylePainter(val key: WidgetStyleKey) {
         val colorArgb: Int get() = key.colorArgb
+        val height: Int get() = key.height
+        val iconSize = ((baseHeight - 6).coerceAtLeast(1) * height.toFloat() / baseHeight)
+            .roundToInt().coerceAtLeast(1)
         private val customTypeface = key.customFontPath?.let(::File)?.let(::loadWatchFaceTypeface)
         val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colorArgb
@@ -69,39 +76,59 @@ internal class WatchFaceWidgetRenderer(
             renderBitmap(width, height) { drawText(it, value, 0f, width) }
     }
 
-    private fun painterFor(metric: WatchFaceMetric): StylePainter {
+    private fun painterFor(metric: WatchFaceMetric): StylePainter = widgetPainters.getOrPut(metric) {
         val widget = spec.widget(metric)
+        val height = (baseHeight * widget.sizePercent.coerceIn(widgetSizePercentRange) / 100f)
+            .roundToInt().coerceIn(1, spec.heightPx)
         val key = WidgetStyleKey(
             fontStyle = widget.fontStyle,
             customFontPath = widget.customFontPath,
-            colorArgb = widget.resolvedColor(spec.fontColorArgb)
+            colorArgb = widget.resolvedColor(spec.fontColorArgb),
+            height = height
         )
-        return painters.getOrPut(key) { StylePainter(key) }
+        fun atHeight(height: Int): StylePainter {
+            val sized = key.copy(height = height)
+            return painters.getOrPut(sized) { StylePainter(sized) }
+        }
+        val requested = atHeight(height)
+        if (componentWidth(metric, requested) <= canvasWidth) return@getOrPut requested
+        // Fit large glyphs or long numbers while keeping the icon and text at the same scale.
+        var low = 1
+        var high = height - 1
+        while (low < high) {
+            val middle = (low + high + 1) / 2
+            if (componentWidth(metric, atHeight(middle)) <= canvasWidth) low = middle else high = middle - 1
+        }
+        atHeight(low)
     }
 
     fun componentBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {
-        val binding = metric.binding
         val painter = painterFor(metric)
-        val width = if (binding.textOptions.isNotEmpty()) {
-            binding.textOptions.maxOf(painter::textWidth).coerceAtMost(canvasWidth)
-        } else {
-            val number = if (binding.numberValue != null) {
-                binding.maximumDigits * painter.digitWidth + if (metric == WatchFaceMetric.WEATHER) painter.textWidth("-") else 0
-            } else 0
-            val placeholder = if (binding.placeholder) painter.textWidth("--") else 0
-            widgetWidth(binding, maxOf(number, placeholder), painter).coerceAtMost(canvasWidth)
-        }
-        return rect.copy(x = rect.x.coerceIn(0, (canvasWidth - width).coerceAtLeast(0)), width = width)
+        val width = componentWidth(metric, painter).coerceAtMost(canvasWidth)
+        val iconHeight = if (metric.binding.iconCount > 0) painter.iconSize + 3 else 0
+        val height = maxOf(painter.height, iconHeight).coerceAtMost(spec.heightPx)
+        val (x, y) = clampControlOrigin(rect.x, rect.y, width, height, canvasWidth, spec.heightPx)
+        return RectSpec(x, y, width, height)
     }
+
+    private fun componentWidth(metric: WatchFaceMetric, painter: StylePainter): Int {
+        val binding = metric.binding
+        if (binding.textOptions.isNotEmpty()) return binding.textOptions.maxOf(painter::textWidth)
+        val number = if (binding.numberValue != null) {
+            binding.maximumDigits * painter.digitWidth + if (metric == WatchFaceMetric.WEATHER) painter.textWidth("-") else 0
+        } else 0
+        val placeholder = if (binding.placeholder) painter.textWidth("--") else 0
+        return widgetWidth(binding, maxOf(number, placeholder), painter)
+    }
+
+    private fun sampleOption(metric: WatchFaceMetric, binding: WidgetBinding): String =
+        binding.textOptions[if (metric == WatchFaceMetric.MONTH) previewMonth else binding.sampleOptionIndex]
 
     fun previewBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {
         val binding = metric.binding
+        if (binding.textOptions.isNotEmpty()) return rect
         val painter = painterFor(metric)
-        val width = if (binding.textOptions.isNotEmpty()) {
-            painter.textWidth(binding.textOptions[binding.sampleOptionIndex])
-        } else {
-            widgetWidth(binding, binding.sampleNumber.sumOf { characterWidth(it, painter) }, painter)
-        }
+        val width = widgetWidth(binding, binding.sampleNumber.sumOf { characterWidth(it, painter) }, painter)
         return rect.copy(width = minOf(rect.width, width))
     }
 
@@ -109,7 +136,7 @@ internal class WatchFaceWidgetRenderer(
         if (character == '-') painter.textWidth("-") else painter.digitWidth
 
     private fun widgetWidth(binding: WidgetBinding, numberWidth: Int, painter: StylePainter): Int {
-        val iconWidth = if (binding.iconCount > 0) iconSize else 0
+        val iconWidth = if (binding.iconCount > 0) painter.iconSize else 0
         val gap = if (iconWidth > 0 && numberWidth > 0) 2 else 0
         return iconWidth + gap + numberWidth + (binding.suffix?.let { 2 + painter.textWidth(it) } ?: 0)
     }
@@ -123,16 +150,16 @@ internal class WatchFaceWidgetRenderer(
             canvas.translate(rect.x.toFloat(), rect.y.toFloat())
             canvas.clipRect(0, 0, rect.width, rect.height)
             if (binding.textOptions.isNotEmpty()) {
-                val sampleText = binding.textOptions[binding.sampleOptionIndex]
+                val sampleText = sampleOption(metric, binding)
                 painter.drawText(canvas, sampleText, 0f, rect.width)
             } else {
                 var x = 0f
                 if (binding.iconCount > 0) {
                     canvas.save()
                     canvas.translate(0f, 3f)
-                    drawIcon(canvas, metric, binding.sampleIcon, painter.ink)
+                    drawIcon(canvas, metric, binding.sampleIcon, painter)
                     canvas.restore()
-                    x = iconSize + 2f
+                    x = painter.iconSize + 2f
                 }
                 for (digit in binding.sampleNumber) {
                     val width = characterWidth(digit, painter)
@@ -173,9 +200,9 @@ internal class WatchFaceWidgetRenderer(
         }
 
         val icons = metrics.filter { it.binding.iconCount > 0 }.associateWith { metric ->
-            val paint = painterFor(metric).ink
+            val painter = painterFor(metric)
             List(metric.binding.iconCount) { state ->
-                renderBitmap(iconSize, iconSize) { drawIcon(it, metric, state, paint) }
+                renderBitmap(painter.iconSize, painter.iconSize) { drawIcon(it, metric, state, painter) }
             }
         }
         val textOptions = metrics.filter { it.binding.selectedTextValue != null }.associateWith { metric ->
@@ -210,9 +237,10 @@ internal class WatchFaceWidgetRenderer(
         }
     }
 
-    private fun drawIcon(canvas: Canvas, metric: WatchFaceMetric, state: Int, ink: Paint) {
+    private fun drawIcon(canvas: Canvas, metric: WatchFaceMetric, state: Int, painter: StylePainter) {
         canvas.save()
-        canvas.scale(iconSize / 24f, iconSize / 24f)
+        canvas.scale(painter.iconSize / 24f, painter.iconSize / 24f)
+        val ink = painter.ink
         ink.style = Paint.Style.FILL
         when (metric) {
             WatchFaceMetric.STEPS -> {

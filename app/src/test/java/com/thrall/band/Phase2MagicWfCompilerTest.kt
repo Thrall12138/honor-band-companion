@@ -13,6 +13,7 @@ import com.thrall.band.watchface.WatchFaceFontStyle
 import com.thrall.band.watchface.WatchFaceMetric
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
 import com.thrall.band.watchface.WatchFaceWidgetSpec
+import com.thrall.band.watchface.binding
 import com.thrall.band.watchface.clampControlOrigin
 import com.thrall.band.watchface.parseWatchFaceColor
 import com.thrall.band.watchface.watchFaceColorHex
@@ -49,12 +50,14 @@ class Phase2MagicWfCompilerTest {
                 rect = RectSpec(24, 300, 120, 32),
                 fontStyle = WatchFaceFontStyle.MONO_TECH,
                 colorArgb = 0xFF65E0C0.toInt(),
-                customFontPath = "/tmp/watchface/widget_steps.ttf"
+                customFontPath = "/tmp/watchface/widget_steps.ttf",
+                sizePercent = 150
             )
         )
         val decoded = WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(withCustomWidgetFont))
         assertEquals(withCustomWidgetFont, decoded)
         assertEquals("/tmp/watchface/widget_steps.ttf", decoded?.widget(WatchFaceMetric.STEPS)?.customFontPath)
+        assertEquals(150, decoded?.widget(WatchFaceMetric.STEPS)?.sizePercent)
 
         // Legacy JSON without customFontPath decodes with null customFontPath.
         val legacyWidgetJson = WatchFaceProjectConfigCodec.encode(withCustomWidgetFont)
@@ -172,6 +175,7 @@ class Phase2MagicWfCompilerTest {
         val legacyWidgetJson = """{"projectId":"phase2","title":"Test Face","slotName":"slot","widgets":{"DATE":{"enabled":true,"rect":{"x":12,"y":88,"width":48,"height":28}}}}"""
         val upgraded = requireNotNull(WatchFaceProjectConfigCodec.decode(legacyWidgetJson))
         assertEquals(WatchFaceFontStyle.NORMAL, upgraded.widget(WatchFaceMetric.DATE).fontStyle)
+        assertEquals(100, upgraded.widget(WatchFaceMetric.DATE).sizePercent)
         assertNull(upgraded.widget(WatchFaceMetric.DATE).colorArgb)
 
         val legacy = WatchFaceProjectConfigCodec.decode("""{"projectId":"phase2","title":"Test Face","slotName":"slot"}""")
@@ -214,7 +218,7 @@ class Phase2MagicWfCompilerTest {
                     WatchFaceMetric.DATE to customDateStyle
                 ),
                 textOptions = mapOf(
-                    WatchFaceMetric.MONTH to List(12) { bitmap },
+                    WatchFaceMetric.MONTH to List(13) { bitmap },
                     WatchFaceMetric.WEEKDAY_CN to List(8) { bitmap },
                     WatchFaceMetric.WEEKDAY_EN to List(8) { bitmap }
                 )
@@ -223,8 +227,8 @@ class Phase2MagicWfCompilerTest {
         val container = MagicWfBinaryCompiler.compile(assets)
         val verified = MagicWfBinaryCompiler.parseAndVerify(container)
         assertTrue(verified.reason, verified.ok)
-        // Base 13 + shared numeric 10 + custom DATE 10 + STEPS icon 1 + CALORIES icon 1 + MONTH 12 + CN 8 + EN 8 = 63
-        assertEquals(63, verified.bitmapCount)
+        // The month has a fallback bitmap plus twelve individually selectable months.
+        assertEquals(64, verified.bitmapCount)
 
         val protoStart = 12 + verified.jsonLength
         val widgets = ProtoMessage(container.copyOfRange(protoStart, protoStart + verified.protoLength))
@@ -249,7 +253,9 @@ class Phase2MagicWfCompilerTest {
         assertNull(monthWidget.optionalInt(8))
         val monthSelected = monthWidget.message(6).messages(15).single().message(5)
         assertEquals(51, monthSelected.int(3))
-        assertEquals(12, monthSelected.strings(1).size)
+        assertEquals(13, monthSelected.strings(1).size)
+        assertEquals(listOf("01", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"),
+            WatchFaceMetric.MONTH.binding.textOptions)
 
         val cnSelected = widgets[4].message(6).messages(15).single().message(5)
         assertEquals(52, cnSelected.int(3))
