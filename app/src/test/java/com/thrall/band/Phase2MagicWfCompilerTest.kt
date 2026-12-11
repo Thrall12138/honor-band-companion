@@ -51,13 +51,16 @@ class Phase2MagicWfCompilerTest {
                 fontStyle = WatchFaceFontStyle.MONO_TECH,
                 colorArgb = 0xFF65E0C0.toInt(),
                 customFontPath = "/tmp/watchface/widget_steps.ttf",
-                sizePercent = 150
+                sizePx = 50
             )
         )
         val decoded = WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(withCustomWidgetFont))
         assertEquals(withCustomWidgetFont, decoded)
         assertEquals("/tmp/watchface/widget_steps.ttf", decoded?.widget(WatchFaceMetric.STEPS)?.customFontPath)
-        assertEquals(150, decoded?.widget(WatchFaceMetric.STEPS)?.sizePercent)
+        assertEquals(50, decoded?.widget(WatchFaceMetric.STEPS)?.sizePx)
+        val percentProject = WatchFaceProjectConfigCodec.encode(withCustomWidgetFont)
+            .replace(""""sizePx":50""", """"sizePercent":150""")
+        assertEquals(withCustomWidgetFont, WatchFaceProjectConfigCodec.decode(percentProject))
 
         // Legacy JSON without customFontPath decodes with null customFontPath.
         val legacyWidgetJson = WatchFaceProjectConfigCodec.encode(withCustomWidgetFont)
@@ -175,7 +178,7 @@ class Phase2MagicWfCompilerTest {
         val legacyWidgetJson = """{"projectId":"phase2","title":"Test Face","slotName":"slot","widgets":{"DATE":{"enabled":true,"rect":{"x":12,"y":88,"width":48,"height":28}}}}"""
         val upgraded = requireNotNull(WatchFaceProjectConfigCodec.decode(legacyWidgetJson))
         assertEquals(WatchFaceFontStyle.NORMAL, upgraded.widget(WatchFaceMetric.DATE).fontStyle)
-        assertEquals(100, upgraded.widget(WatchFaceMetric.DATE).sizePercent)
+        assertNull(upgraded.widget(WatchFaceMetric.DATE).sizePx)
         assertNull(upgraded.widget(WatchFaceMetric.DATE).colorArgb)
 
         val legacy = WatchFaceProjectConfigCodec.decode("""{"projectId":"phase2","title":"Test Face","slotName":"slot"}""")

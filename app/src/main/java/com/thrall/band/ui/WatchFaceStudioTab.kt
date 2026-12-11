@@ -107,7 +107,6 @@ import com.thrall.band.watchface.WatchFaceClockRenderer
 import com.thrall.band.watchface.WatchFaceFontStyle
 import com.thrall.band.watchface.WatchFaceMetric
 import com.thrall.band.watchface.WatchFaceWidgetRenderer
-import com.thrall.band.watchface.widgetSizePercentRange
 import com.thrall.band.watchface.clockWeightRange
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
 import com.thrall.band.watchface.clampControlOrigin
@@ -572,14 +571,16 @@ private fun WidgetStyleControls(
     ) { nx, ny ->
         onChange(spec.withWidget(activeMetric, activeWidget.copy(rect = boundedRect.copy(x = nx, y = ny))))
     }
+    val heightPx = widgetRenderer.widgetHeightPx(activeMetric)
+    val heightRange = widgetRenderer.widgetHeightRangePx(activeMetric)
     StudioSlider(
-        "${activeMetric.label}大小  ${activeWidget.sizePercent}%",
-        activeWidget.sizePercent.toFloat(),
-        widgetSizePercentRange.first.toFloat()..widgetSizePercentRange.last.toFloat()
+        "${activeMetric.label}大小  ${heightPx} px",
+        heightPx.toFloat(),
+        heightRange.first.toFloat()..heightRange.last.toFloat()
     ) { size ->
-        val percent = size.roundToInt()
-        if (percent != activeWidget.sizePercent) {
-            onChange(spec.withWidget(activeMetric, activeWidget.copy(sizePercent = percent)))
+        val px = size.roundToInt()
+        if (px != heightPx) {
+            onChange(spec.withWidget(activeMetric, activeWidget.copy(sizePx = px)))
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

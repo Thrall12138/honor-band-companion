@@ -12,7 +12,6 @@ import java.io.File
 import java.time.LocalDate
 import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -22,8 +21,8 @@ internal class WatchFaceWidgetRenderer(
 ) {
     private val metrics = WatchFaceMetric.entries.filter { spec.widget(it).enabled }
     private val canvasWidth = spec.widthPx
-    private val baseHeight = min(WatchFaceMetric.STEPS.defaultRect(spec.widthPx, spec.heightPx).height, spec.widthPx / 8)
-        .coerceAtLeast(1)
+    private val baseHeight = defaultWidgetHeightPx(spec.widthPx, spec.heightPx)
+    private val heightRange = widgetHeightRangePx(spec.widthPx, spec.heightPx)
     private val previewMonth = LocalDate.now().monthValue
     private data class WidgetStyleKey(
         val fontStyle: WatchFaceFontStyle,
@@ -76,10 +75,19 @@ internal class WatchFaceWidgetRenderer(
             renderBitmap(width, height) { drawText(it, value, 0f, width) }
     }
 
+    fun widgetHeightPx(metric: WatchFaceMetric): Int = painterFor(metric).height
+
+    fun widgetHeightRangePx(metric: WatchFaceMetric): IntRange {
+        val maxHeight = fittingPainter(metric, heightRange.last).height
+        return minOf(heightRange.first, maxHeight)..maxHeight
+    }
+
     private fun painterFor(metric: WatchFaceMetric): StylePainter = widgetPainters.getOrPut(metric) {
+        fittingPainter(metric, (spec.widget(metric).sizePx ?: baseHeight).coerceIn(heightRange))
+    }
+
+    private fun fittingPainter(metric: WatchFaceMetric, height: Int): StylePainter {
         val widget = spec.widget(metric)
-        val height = (baseHeight * widget.sizePercent.coerceIn(widgetSizePercentRange) / 100f)
-            .roundToInt().coerceIn(1, spec.heightPx)
         val key = WidgetStyleKey(
             fontStyle = widget.fontStyle,
             customFontPath = widget.customFontPath,
@@ -91,7 +99,7 @@ internal class WatchFaceWidgetRenderer(
             return painters.getOrPut(sized) { StylePainter(sized) }
         }
         val requested = atHeight(height)
-        if (componentWidth(metric, requested) <= canvasWidth) return@getOrPut requested
+        if (componentWidth(metric, requested) <= canvasWidth) return requested
         // Fit large glyphs or long numbers while keeping the icon and text at the same scale.
         var low = 1
         var high = height - 1
@@ -99,7 +107,7 @@ internal class WatchFaceWidgetRenderer(
             val middle = (low + high + 1) / 2
             if (componentWidth(metric, atHeight(middle)) <= canvasWidth) low = middle else high = middle - 1
         }
-        atHeight(low)
+        return atHeight(low)
     }
 
     fun componentBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {

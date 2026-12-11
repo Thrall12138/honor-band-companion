@@ -3,6 +3,7 @@ package com.thrall.band.watchface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class RectSpec(val x: Int, val y: Int, val width: Int, val height: Int)
 
@@ -23,7 +24,16 @@ enum class BackdropPreset { OCEAN_NIGHT, SUNSET_GLOW, FOREST_MIST, CARBON_MINIMA
 
 internal val defaultWatchFaceGradient = 0xff10213d.toInt() to 0xff206880.toInt()
 internal val clockWeightRange = -3..3
-internal val widgetSizePercentRange = 50..200
+private val legacyWidgetSizePercentRange = 50..200
+
+internal fun defaultWidgetHeightPx(widthPx: Int, heightPx: Int): Int =
+    minOf(WatchFaceMetric.STEPS.defaultRect(widthPx, heightPx).height, widthPx / 8).coerceAtLeast(1)
+
+internal fun widgetHeightRangePx(widthPx: Int, heightPx: Int): IntRange {
+    val defaultHeight = defaultWidgetHeightPx(widthPx, heightPx)
+    val minHeight = (defaultHeight + 1) / 2
+    return minHeight..minOf(2 * defaultHeight, heightPx.coerceAtLeast(minHeight))
+}
 
 enum class WatchFaceMetric(val label: String) {
     STEPS("步数"),
@@ -52,7 +62,7 @@ data class WatchFaceWidgetSpec(
     val fontStyle: WatchFaceFontStyle = WatchFaceFontStyle.NORMAL,
     val colorArgb: Int? = null,
     val customFontPath: String? = null,
-    val sizePercent: Int = 100
+    val sizePx: Int? = null
 ) {
     fun resolvedColor(clockColorArgb: Int): Int = colorArgb ?: clockColorArgb
 }
@@ -150,9 +160,12 @@ object WatchFaceProjectConfigCodec {
                 coordinates.int("width"), coordinates.int("height")
             )
         }
+        val width = fields.int("widthPx", base.widthPx)
+        val height = fields.int("heightPx", base.heightPx)
+        val widgetHeights = widgetHeightRangePx(width, height)
         base.copy(
-            widthPx = fields.int("widthPx", base.widthPx),
-            heightPx = fields.int("heightPx", base.heightPx),
+            widthPx = width,
+            heightPx = height,
             timeRect = rect,
             timeAlign = fields.int("timeAlign", base.timeAlign),
             fontStyle = fields.read("fontStyle", base.fontStyle) {
@@ -203,7 +216,15 @@ object WatchFaceProjectConfigCodec {
                                     fontStyle = fontStyle,
                                     colorArgb = colorArgb,
                                     customFontPath = widget.path("customFontPath"),
-                                    sizePercent = widget.int("sizePercent", 100).coerceIn(widgetSizePercentRange)
+                                    sizePx = widget.read<Int?>("sizePx", null) { value ->
+                                        if (value == null) null
+                                        else (value as? JsonNumber)?.text?.toIntOrNull() ?: invalidJson()
+                                    }?.coerceIn(widgetHeights) ?: widget.read<Int?>("sizePercent", null) { value ->
+                                        val percent = (value as? JsonNumber)?.text?.toIntOrNull() ?: invalidJson()
+                                        (defaultWidgetHeightPx(width, height) *
+                                            percent.coerceIn(legacyWidgetSizePercentRange) / 100f)
+                                            .roundToInt().coerceIn(widgetHeights)
+                                    }
                                 )
                             )
                         }
@@ -233,7 +254,7 @@ object WatchFaceProjectConfigCodec {
                     "fontStyle" to value.fontStyle.name,
                     "colorArgb" to value.colorArgb,
                     "customFontPath" to value.customFontPath,
-                    "sizePercent" to value.sizePercent.coerceIn(widgetSizePercentRange)
+                    "sizePx" to value.sizePx
                 )
                 is Map<*, *> -> appendObject(*value.entries.map { it.key.toString() to it.value }.toTypedArray())
                 else -> append(value)
