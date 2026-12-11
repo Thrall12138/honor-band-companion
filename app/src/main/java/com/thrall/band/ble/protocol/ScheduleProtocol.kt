@@ -35,7 +35,6 @@ internal object ScheduleProtocol {
     const val CMD_SCHEDULE_QUERY = 0xA6
     const val CMD_SCHEDULE_INDEX_UPDATE = 0xA7
     const val CMD_SINGLE_FILE_REQUEST = 0x01
-    const val PERMISSION_SEND_SMS = 0x0001
     const val PERMISSION_CALENDAR = 0x0008
 
     /** Builds the 7-day schedule summary push (`01 A7`). */

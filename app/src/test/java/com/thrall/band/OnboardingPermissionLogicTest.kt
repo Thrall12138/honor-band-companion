@@ -47,12 +47,18 @@ class OnboardingPermissionLogicTest {
     fun snapshotComputesCountsMissingPermissionsAndNextPrimaryAction() {
         val none = PermissionSnapshot()
         assertFalse(none.allGranted)
+        assertFalse(none.incomingCallGranted)
         assertFalse(none.weatherLocationGranted)
         assertEquals(0, none.grantedCount)
-        assertEquals(4, none.totalCount)
+        assertEquals(6, none.totalCount)
         assertEquals(
             listOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.READ_PHONE_STATE,
+                Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.ANSWER_PHONE_CALLS,
+                Manifest.permission.READ_CALENDAR,
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
             ),
@@ -60,47 +66,63 @@ class OnboardingPermissionLogicTest {
         )
         assertEquals(PrimaryOnboardingAction.REQUEST_RUNTIME_PERMISSIONS, none.nextPrimaryAction())
 
-        val coarseOnly = PermissionSnapshot(bluetoothConnect = true, coarseLocation = true)
+        val coarseOnly = PermissionSnapshot(
+            bluetoothConnect = true,
+            phoneState = true,
+            callLog = true,
+            contacts = true,
+            answerPhoneCalls = true,
+            readCalendar = true,
+            coarseLocation = true
+        )
+        assertTrue(coarseOnly.incomingCallGranted)
         assertFalse(coarseOnly.weatherLocationGranted)
-        assertEquals(1, coarseOnly.grantedCount)
+        assertEquals(3, coarseOnly.grantedCount)
         assertEquals(PrimaryOnboardingAction.REQUEST_RUNTIME_PERMISSIONS, coarseOnly.nextPrimaryAction())
 
-        val fineWithoutBackground = PermissionSnapshot(
-            bluetoothConnect = true,
-            coarseLocation = true,
-            fineLocation = true
-        )
+        val fineWithoutBackground = coarseOnly.copy(fineLocation = true)
         assertFalse(fineWithoutBackground.weatherLocationGranted)
-        assertEquals(1, fineWithoutBackground.grantedCount)
+        assertEquals(3, fineWithoutBackground.grantedCount)
         assertTrue(fineWithoutBackground.missingRuntimePermissions().isEmpty())
         assertEquals(PrimaryOnboardingAction.REQUEST_BACKGROUND_LOCATION, fineWithoutBackground.nextPrimaryAction())
 
         val runtimeAndBackground = fineWithoutBackground.copy(backgroundLocation = true)
         assertTrue(runtimeAndBackground.weatherLocationGranted)
-        assertEquals(2, runtimeAndBackground.grantedCount)
+        assertEquals(4, runtimeAndBackground.grantedCount)
         assertEquals(PrimaryOnboardingAction.OPEN_NOTIFICATION_LISTENER, runtimeAndBackground.nextPrimaryAction())
 
         val needBattery = runtimeAndBackground.copy(notificationListener = true)
-        assertEquals(3, needBattery.grantedCount)
+        assertEquals(5, needBattery.grantedCount)
         assertEquals(PrimaryOnboardingAction.REQUEST_BATTERY_UNRESTRICTED, needBattery.nextPrimaryAction())
 
         val all = needBattery.copy(ignoreBatteryOptimizations = true)
         assertTrue(all.allGranted)
-        assertEquals(4, all.grantedCount)
+        assertEquals(6, all.grantedCount)
         assertEquals(PrimaryOnboardingAction.FINISH, all.nextPrimaryAction())
     }
 
     @Test
     fun firstRunOnboardingVisibilityDependsOnCompletionAndPermissions() {
         val none = PermissionSnapshot()
-        val partial = PermissionSnapshot(bluetoothConnect = true, notificationListener = true, fineLocation = true)
+        val partial = PermissionSnapshot(
+            bluetoothConnect = true,
+            notificationListener = true,
+            fineLocation = true,
+            phoneState = true,
+            readCalendar = true
+        )
         val all = PermissionSnapshot(
             bluetoothConnect = true,
             notificationListener = true,
             coarseLocation = true,
             fineLocation = true,
             backgroundLocation = true,
-            ignoreBatteryOptimizations = true
+            ignoreBatteryOptimizations = true,
+            phoneState = true,
+            callLog = true,
+            contacts = true,
+            answerPhoneCalls = true,
+            readCalendar = true
         )
 
         assertTrue(shouldShowFirstRunOnboarding(completed = false, snapshot = none))

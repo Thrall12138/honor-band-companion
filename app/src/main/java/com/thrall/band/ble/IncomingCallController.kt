@@ -8,7 +8,6 @@ import android.media.AudioManager
 import android.net.Uri
 import android.provider.ContactsContract
 import android.telecom.TelecomManager
-import android.telephony.SmsManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.util.Log
@@ -46,9 +45,6 @@ internal class CallAlertStateMachine {
     private var callerName: String? = null
     private var callerNumber: String? = null
     private var rejectedFromBand = false
-
-    val activeNumber: String?
-        get() = callerNumber
 
     val hasCallerDetails: Boolean
         get() = !callerName.isNullOrBlank() || !callerNumber.isNullOrBlank()
@@ -125,15 +121,12 @@ internal class IncomingCallController(
     @Volatile
     private var lastCallNotificationTitle: String? = null
     @Volatile
-    private var recentCallerNumber: String? = null
-    @Volatile
     private var mutedRingerByBand = false
 
     fun hasPhoneStatePermission(): Boolean = hasPermission(Manifest.permission.READ_PHONE_STATE)
     fun hasCallLogPermission(): Boolean = hasPermission(Manifest.permission.READ_CALL_LOG)
     fun hasContactsPermission(): Boolean = hasPermission(Manifest.permission.READ_CONTACTS)
     fun hasAnswerCallsPermission(): Boolean = hasPermission(Manifest.permission.ANSWER_PHONE_CALLS)
-    fun hasSendSmsPermission(): Boolean = hasPermission(Manifest.permission.SEND_SMS)
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -219,14 +212,6 @@ internal class IncomingCallController(
                     }
                 }
             }
-            DailyToolsProtocol.CMD_SEND_SMS_REQUEST -> {
-                val request = DailyToolsProtocol.parseQuickSmsRequest(packet.body) ?: return
-                scope.launch {
-                    val target = request.number.ifBlank { recentCallerNumber.orEmpty() }
-                    val ok = if (target.isNotBlank()) sendQuickSms(target, request.content) else false
-                    Log.i(TAG, "CALL_QUICK_SMS ok=$ok")
-                }
-            }
         }
     }
 
@@ -248,7 +233,6 @@ internal class IncomingCallController(
         when (phase) {
             PhoneCallPhase.RINGING -> {
                 if (cleanNumber != null) {
-                    recentCallerNumber = cleanNumber
                     ringDebounceJob?.cancel()
                     ringDebounceJob = null
                     scope.launch {
@@ -300,8 +284,6 @@ internal class IncomingCallController(
                 scope.launch {
                     stateMutex.withLock {
                         restoreRingerMuteIfNeeded()
-                        val active = stateMachine.activeNumber
-                        if (!active.isNullOrBlank()) recentCallerNumber = active
                         val cmds = stateMachine.onIdle()
                         dispatchCommandsLocked(cmds)
                     }
@@ -434,17 +416,6 @@ internal class IncomingCallController(
         runCatching {
             audio.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0)
         }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun sendQuickSms(number: String, body: String): Boolean {
-        if (!hasSendSmsPermission()) return false
-        val smsManager = context.getSystemService(SmsManager::class.java) ?: return false
-        return runCatching {
-            val parts = smsManager.divideMessage(body)
-            smsManager.sendMultipartTextMessage(number, null, parts, null, null)
-            true
-        }.getOrDefault(false)
     }
 
     private fun hasPermission(permission: String): Boolean =

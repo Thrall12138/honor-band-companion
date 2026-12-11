@@ -376,6 +376,8 @@ fun MainScreen(viewModel: MainViewModel) {
                                     isFirstRun = false,
                                     onBluetoothGranted = viewModel::onBluetoothPermissionGranted,
                                     onLocationGranted = viewModel::checkWeatherAfterLocationPermission,
+                                    onIncomingCallGranted = viewModel::onIncomingCallGrantedFromGuide,
+                                    onCalendarGranted = viewModel::syncCalendarAfterPermission,
                                     onFinish = { showPermissionGuide = false }
                                 )
                             } else when (page.tab) {

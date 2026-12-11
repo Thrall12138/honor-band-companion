@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -71,7 +73,9 @@ import com.thrall.band.ui.theme.HealthGreen
 @Composable
 internal fun rememberPermissionSnapshot(
     onBluetoothBecameGranted: () -> Unit = {},
-    onLocationBecameGranted: () -> Unit = {}
+    onLocationBecameGranted: () -> Unit = {},
+    onIncomingCallBecameGranted: () -> Unit = {},
+    onCalendarBecameGranted: () -> Unit = {}
 ): PermissionSnapshot {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -83,6 +87,8 @@ internal fun rememberPermissionSnapshot(
                 val latest = readPermissionSnapshot(context)
                 if (!snapshot.bluetoothConnect && latest.bluetoothConnect) onBluetoothBecameGranted()
                 if (!snapshot.weatherLocationGranted && latest.weatherLocationGranted) onLocationBecameGranted()
+                if (!snapshot.phoneState && latest.phoneState) onIncomingCallBecameGranted()
+                if (!snapshot.readCalendar && latest.readCalendar) onCalendarBecameGranted()
                 snapshot = latest
             }
         }
@@ -98,6 +104,8 @@ internal fun PermissionGuideScreen(
     isFirstRun: Boolean,
     onBluetoothGranted: () -> Unit,
     onLocationGranted: () -> Unit,
+    onIncomingCallGranted: () -> Unit = {},
+    onCalendarGranted: () -> Unit = {},
     onFinish: () -> Unit
 ) {
     val context = LocalContext.current
@@ -112,9 +120,16 @@ internal fun PermissionGuideScreen(
                 val latest = readPermissionSnapshot(context)
                 if (!snapshot.bluetoothConnect && latest.bluetoothConnect) onBluetoothGranted()
                 if (!snapshot.weatherLocationGranted && latest.weatherLocationGranted) onLocationGranted()
+                if (!snapshot.phoneState && latest.phoneState) onIncomingCallGranted()
+                if (!snapshot.readCalendar && latest.readCalendar) onCalendarGranted()
                 snapshot = latest
                 val cleared = permanentlyDenied.filterNot { perm ->
                     (perm == Manifest.permission.BLUETOOTH_CONNECT && latest.bluetoothConnect) ||
+                        (perm == Manifest.permission.READ_PHONE_STATE && latest.phoneState) ||
+                        (perm == Manifest.permission.READ_CALL_LOG && latest.callLog) ||
+                        (perm == Manifest.permission.READ_CONTACTS && latest.contacts) ||
+                        (perm == Manifest.permission.ANSWER_PHONE_CALLS && latest.answerPhoneCalls) ||
+                        (perm == Manifest.permission.READ_CALENDAR && latest.readCalendar) ||
                         (perm == Manifest.permission.ACCESS_COARSE_LOCATION && latest.coarseLocation) ||
                         (perm == Manifest.permission.ACCESS_FINE_LOCATION && latest.fineLocation) ||
                         (perm == Manifest.permission.ACCESS_BACKGROUND_LOCATION && latest.backgroundLocation)
@@ -134,6 +149,8 @@ internal fun PermissionGuideScreen(
         snapshot = latest
         if (!previous.bluetoothConnect && latest.bluetoothConnect) onBluetoothGranted()
         if (!previous.weatherLocationGranted && latest.weatherLocationGranted) onLocationGranted()
+        if (!previous.phoneState && latest.phoneState) onIncomingCallGranted()
+        if (!previous.readCalendar && latest.readCalendar) onCalendarGranted()
 
         val updatedDenied = permanentlyDenied.toMutableSet()
         for ((permission, granted) in results) {
@@ -148,10 +165,11 @@ internal fun PermissionGuideScreen(
 
     fun requestRuntime(permissions: List<String>) {
         if (permissions.isEmpty()) return
-        if (permissions.all { it in permanentlyDenied }) {
+        val requestable = permissions.filterNot { it in permanentlyDenied }
+        if (requestable.isEmpty()) {
             openAppDetailsSettings(context)
         } else {
-            permissionLauncher.launch(permissions.toTypedArray())
+            permissionLauncher.launch(requestable.toTypedArray())
         }
     }
 
@@ -182,7 +200,7 @@ internal fun PermissionGuideScreen(
                     title = "通知使用权",
                     badge = "核心推荐",
                     granted = snapshot.notificationListener,
-                    description = "提供零轮询系统级后台连接守护、转发手机应用消息到手环，并支持手环查看与控制手机音乐播放。",
+                    description = "提供零轮询系统级后台连接守护、转发手机应用消息到手环、辅助识别来电通知，并支持手环查看与控制手机音乐播放。",
                     actionLabel = "前往开启通知使用权",
                     onAction = { openNotificationListenerSettings(context) },
                     extraContent = if (snapshot.notificationListener) null else {
@@ -208,11 +226,44 @@ internal fun PermissionGuideScreen(
                 PermissionGuideCard(
                     icon = Icons.Rounded.BatteryChargingFull,
                     title = "后台无限制运行",
-                    badge = "推荐",
+                    badge = "后台保活",
                     granted = snapshot.ignoreBatteryOptimizations,
-                    description = "将「环」加入电池优化白名单，避免熄屏待机时系统冻结蓝牙断线重连、手环找手机响铃及后台天气响应。",
+                    description = "将「环」加入电池优化白名单，避免熄屏待机时系统冻结蓝牙断线重连、来电提醒、手环找手机响铃、日程及后台天气同步。若系统带有省电管家，建议同时允许「自启动 / 后台活动」。",
                     actionLabel = "允许后台无限制运行",
-                    onAction = { openBatteryOptimizationSettings(context) }
+                    onAction = { openBatteryOptimizationSettings(context) },
+                    extraContent = {
+                        TextButton(
+                            onClick = { openAppDetailsSettings(context) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text("打开应用信息页（配置自启动 / 后台策略）")
+                        }
+                    }
+                )
+            }
+            item(key = "incoming_call") {
+                val missingCall = snapshot.missingCallPermissions()
+                val callBlocked = missingCall.isNotEmpty() && missingCall.all { it in permanentlyDenied }
+                PermissionGuideCard(
+                    icon = Icons.Rounded.Call,
+                    title = "来电提醒与手环挂断",
+                    badge = "来电",
+                    granted = snapshot.incomingCallGranted,
+                    description = "检测手机来电状态并匹配通讯录联系人姓名与号码推送至手环，支持在手环端直接挂断或静音来电。",
+                    actionLabel = if (callBlocked) "前往应用设置开启" else "授权来电提醒权限",
+                    onAction = { requestRuntime(missingCall) }
+                )
+            }
+            item(key = "calendar") {
+                val calBlocked = Manifest.permission.READ_CALENDAR in permanentlyDenied
+                PermissionGuideCard(
+                    icon = Icons.Rounded.CalendarMonth,
+                    title = "读取手机系统日历",
+                    badge = "日程同步",
+                    granted = snapshot.readCalendar,
+                    description = "用于「同步日历至手环」读取手机系统日历近 7 天日程，并自动同步至手环日程应用。",
+                    actionLabel = if (calBlocked) "前往应用设置开启" else "授权读取日历",
+                    onAction = { requestRuntime(listOf(Manifest.permission.READ_CALENDAR)) }
                 )
             }
             item(key = "location") {
@@ -353,7 +404,7 @@ private fun PermissionOverviewCard(snapshot: PermissionSnapshot) {
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                "健康数据离线保存在手机本地；授予以下权限可确保手环后台重连、通知音乐联动与当地天气推送正常工作。",
+                "健康数据离线保存在手机本地；授予以下权限可确保手环后台自动重连、来电与消息通知、手机音乐联动、日历日程同步及当地天气推送稳定运行。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

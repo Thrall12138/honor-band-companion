@@ -448,6 +448,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.incomingCallController.onPermissionChanged()
     }
 
+    fun onIncomingCallGrantedFromGuide() {
+        repository.preferences.update { it.copy(incomingCallEnabled = true) }
+        app.incomingCallController.onPermissionChanged()
+    }
+
     fun onIncomingCallPermissionDenied() {
         _actionMessage.value = "需要电话状态权限才能推送来电提醒至手环"
     }

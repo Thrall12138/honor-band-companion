@@ -5,7 +5,6 @@ import com.thrall.band.ble.TlvCodec
 import com.thrall.band.ble.TlvCursor
 
 data class MusicControlEventParsed(val op: Int?, val vol: Int?)
-data class QuickSmsReplyRequest(val kind: Int, val number: String, val content: String, val outgoingNumber: String? = null)
 internal data class WeatherHour(val time: Long, val phenomenon: Int, val temperatureC: Int)
 internal data class WeatherDay(
     val time: Long, val phenomenon: Int, val highC: Int, val lowC: Int,
@@ -20,7 +19,6 @@ object DailyToolsProtocol {
     const val CMD_NOTIFICATION_PUSH = 0x01
     const val CMD_NOTIFICATION_CONFIG = 0x04
     const val CMD_CALL_OPERATION_REPORT = 0x01
-    const val CMD_SEND_SMS_REQUEST = 0x02
     const val MSG_TYPE_INCOMING_CALL = 0x01
     const val MSG_TYPE_CALL_HANG_UP = 0x0C
     const val MSG_TYPE_CALL_ANSWER = 0x0D
@@ -88,25 +86,6 @@ object DailyToolsProtocol {
             if (cursor.tag == 0x01 && cursor.len == 1) op = cursor.asInt()
         }
         return if (cursor.valid && op in CALL_OP_HANG_UP..CALL_OP_MUTE) op else null
-    }
-
-    fun parseQuickSmsRequest(body: ByteArray): QuickSmsReplyRequest? {
-        val cursor = TlvCursor(body)
-        var kind = 0
-        var number = ""
-        var content = ""
-        var outgoingNumber: String? = null
-        while (cursor.next()) {
-            when (cursor.tag) {
-                0x01 -> if (cursor.len == 1) kind = cursor.asInt()
-                0x02 -> number = cursor.asUtf8().trim()
-                0x03 -> content = cursor.asUtf8()
-                0x04 -> outgoingNumber = cursor.asUtf8().trim().takeIf { it.isNotEmpty() }
-            }
-        }
-        return if (cursor.valid && content.isNotBlank()) {
-            QuickSmsReplyRequest(kind = kind, number = number, content = content, outgoingNumber = outgoingNumber)
-        } else null
     }
 
     fun buildNotificationPush(

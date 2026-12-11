@@ -26,21 +26,50 @@ internal data class PermissionSnapshot(
     val coarseLocation: Boolean = false,
     val fineLocation: Boolean = false,
     val backgroundLocation: Boolean = false,
-    val ignoreBatteryOptimizations: Boolean = false
+    val ignoreBatteryOptimizations: Boolean = false,
+    val phoneState: Boolean = false,
+    val callLog: Boolean = false,
+    val contacts: Boolean = false,
+    val answerPhoneCalls: Boolean = false,
+    val readCalendar: Boolean = false
 ) {
     val weatherLocationGranted: Boolean
         get() = fineLocation && backgroundLocation
 
+    val incomingCallGranted: Boolean
+        get() = phoneState && callLog && contacts && answerPhoneCalls
+
     val allGranted: Boolean
-        get() = bluetoothConnect && notificationListener && weatherLocationGranted && ignoreBatteryOptimizations
+        get() = bluetoothConnect &&
+            notificationListener &&
+            ignoreBatteryOptimizations &&
+            incomingCallGranted &&
+            readCalendar &&
+            weatherLocationGranted
 
     val grantedCount: Int
-        get() = listOf(bluetoothConnect, notificationListener, weatherLocationGranted, ignoreBatteryOptimizations).count { it }
+        get() = listOf(
+            bluetoothConnect,
+            notificationListener,
+            ignoreBatteryOptimizations,
+            incomingCallGranted,
+            readCalendar,
+            weatherLocationGranted
+        ).count { it }
 
-    val totalCount: Int get() = 4
+    val totalCount: Int get() = 6
+
+    fun missingCallPermissions(): List<String> = buildList {
+        if (!phoneState) add(Manifest.permission.READ_PHONE_STATE)
+        if (!callLog) add(Manifest.permission.READ_CALL_LOG)
+        if (!contacts) add(Manifest.permission.READ_CONTACTS)
+        if (!answerPhoneCalls) add(Manifest.permission.ANSWER_PHONE_CALLS)
+    }
 
     fun missingRuntimePermissions(): List<String> = buildList {
         if (!bluetoothConnect) add(Manifest.permission.BLUETOOTH_CONNECT)
+        addAll(missingCallPermissions())
+        if (!readCalendar) add(Manifest.permission.READ_CALENDAR)
         if (!fineLocation) {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -105,6 +134,21 @@ internal fun readPermissionSnapshot(context: Context): PermissionSnapshot {
 
     val batteryIgnoring = appContext.getSystemService(PowerManager::class.java)
         ?.isIgnoringBatteryOptimizations(packageName) == true
+    val phoneStateGranted = ContextCompat.checkSelfPermission(
+        appContext, Manifest.permission.READ_PHONE_STATE
+    ) == PackageManager.PERMISSION_GRANTED
+    val callLogGranted = ContextCompat.checkSelfPermission(
+        appContext, Manifest.permission.READ_CALL_LOG
+    ) == PackageManager.PERMISSION_GRANTED
+    val contactsGranted = ContextCompat.checkSelfPermission(
+        appContext, Manifest.permission.READ_CONTACTS
+    ) == PackageManager.PERMISSION_GRANTED
+    val answerCallsGranted = ContextCompat.checkSelfPermission(
+        appContext, Manifest.permission.ANSWER_PHONE_CALLS
+    ) == PackageManager.PERMISSION_GRANTED
+    val readCalendarGranted = ContextCompat.checkSelfPermission(
+        appContext, Manifest.permission.READ_CALENDAR
+    ) == PackageManager.PERMISSION_GRANTED
 
     return PermissionSnapshot(
         bluetoothConnect = bluetoothGranted,
@@ -112,7 +156,12 @@ internal fun readPermissionSnapshot(context: Context): PermissionSnapshot {
         coarseLocation = coarseLocationGranted,
         fineLocation = fineLocationGranted,
         backgroundLocation = backgroundLocationGranted,
-        ignoreBatteryOptimizations = batteryIgnoring
+        ignoreBatteryOptimizations = batteryIgnoring,
+        phoneState = phoneStateGranted,
+        callLog = callLogGranted,
+        contacts = contactsGranted,
+        answerPhoneCalls = answerCallsGranted,
+        readCalendar = readCalendarGranted
     )
 }
 

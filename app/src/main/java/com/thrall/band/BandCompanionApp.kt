@@ -11,7 +11,6 @@ import com.thrall.band.ble.IncomingCallController
 import com.thrall.band.ble.NotificationFilterConfig
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
-import com.thrall.band.ble.protocol.ScheduleProtocol
 import com.thrall.band.calendar.CalendarSyncCoordinator
 import com.thrall.band.data.AppDatabase
 import com.thrall.band.data.BandRepository
@@ -118,12 +117,7 @@ class BandCompanionApp : Application() {
             connection = connectionManager,
             uploadEngine = uploadEngine,
             preferences = preferencesStore,
-            scope = appScope,
-            isExtraPermissionGranted = { permissionId ->
-                permissionId == ScheduleProtocol.PERMISSION_SEND_SMS &&
-                    incomingCallController.hasSendSmsPermission() &&
-                    preferencesStore.state.value.incomingCallEnabled
-            }
+            scope = appScope
         ).also { it.start() }
         connectionManager.onSessionPacket = { session, packet, isReply ->
             repository.acceptSwitchReport(session, packet, isReply)

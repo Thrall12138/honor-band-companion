@@ -355,14 +355,12 @@ private fun NotificationControls(metadata: DeviceMetadataUiState, viewModel: Mai
     var hasCallLog by remember(context) { mutableStateOf(checkGranted(Manifest.permission.READ_CALL_LOG)) }
     var hasContacts by remember(context) { mutableStateOf(checkGranted(Manifest.permission.READ_CONTACTS)) }
     var hasAnswerCalls by remember(context) { mutableStateOf(checkGranted(Manifest.permission.ANSWER_PHONE_CALLS)) }
-    var hasSendSms by remember(context) { mutableStateOf(checkGranted(Manifest.permission.SEND_SMS)) }
 
     fun refreshCallPermissions() {
         hasPhoneState = checkGranted(Manifest.permission.READ_PHONE_STATE)
         hasCallLog = checkGranted(Manifest.permission.READ_CALL_LOG)
         hasContacts = checkGranted(Manifest.permission.READ_CONTACTS)
         hasAnswerCalls = checkGranted(Manifest.permission.ANSWER_PHONE_CALLS)
-        hasSendSms = checkGranted(Manifest.permission.SEND_SMS)
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -389,12 +387,6 @@ private fun NotificationControls(metadata: DeviceMetadataUiState, viewModel: Mai
         }
         pendingEnableCall = false
     }
-    val smsPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasSendSms = granted
-        viewModel.onIncomingCallPermissionUpdated()
-    }
 
     val missingCallPerms = buildList {
         if (!hasPhoneState) add("电话状态")
@@ -409,7 +401,7 @@ private fun NotificationControls(metadata: DeviceMetadataUiState, viewModel: Mai
         SettingToggle(
             title = "来电提醒",
             checked = metadata.incomingCallEnabled,
-            subtitle = "手环震动显示来电联系人，支持手环挂断、静音与快捷短信回复"
+            subtitle = "手环震动显示来电联系人，支持手环挂断与来电静音"
         ) { checked ->
             if (!checked) {
                 viewModel.setIncomingCallEnabled(false)
@@ -442,15 +434,6 @@ private fun NotificationControls(metadata: DeviceMetadataUiState, viewModel: Mai
                         )
                     )
                 }
-            }
-        }
-        if (metadata.incomingCallEnabled && !hasSendSms) {
-            SettingLink(
-                title = "授权手环快捷短信回复（可选）",
-                detail = "去授权",
-                subtitle = "允许在手环拒接来电时发送快捷回复短信"
-            ) {
-                smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
             }
         }
         SettingDivider()

@@ -57,6 +57,8 @@ class MainActivity : ComponentActivity() {
                             isFirstRun = true,
                             onBluetoothGranted = viewModel::onBluetoothPermissionGranted,
                             onLocationGranted = viewModel::checkWeatherAfterLocationPermission,
+                            onIncomingCallGranted = viewModel::onIncomingCallGrantedFromGuide,
+                            onCalendarGranted = viewModel::syncCalendarAfterPermission,
                             onFinish = viewModel::completeOnboarding
                         )
                     } else {

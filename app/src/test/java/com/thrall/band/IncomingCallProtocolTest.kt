@@ -63,7 +63,7 @@ class IncomingCallProtocolTest {
     }
 
     @Test
-    fun parsesCallControlOperationsQuickSmsAndUnifiedPermissionQueries() {
+    fun parsesCallControlOperationsAndCalendarPermissionQueries() {
         val hangupBody = TlvBuilder().putByte(0x01, DailyToolsProtocol.CALL_OP_HANG_UP).toByteArray()
         val muteBody = TlvBuilder().putByte(0x01, DailyToolsProtocol.CALL_OP_MUTE).toByteArray()
         val invalidBody = TlvBuilder().putByte(0x01, 99).toByteArray()
@@ -71,30 +71,18 @@ class IncomingCallProtocolTest {
         assertEquals(DailyToolsProtocol.CALL_OP_MUTE, DailyToolsProtocol.parseCallOperationReport(muteBody))
         assertNull(DailyToolsProtocol.parseCallOperationReport(invalidBody))
 
-        val smsBody = TlvBuilder()
-            .putByte(0x01, 1)
-            .putUtf8(0x02, "10000")
-            .putUtf8(0x03, "In a meeting")
-            .putUtf8(0x04, "10001")
-            .toByteArray()
-        val sms = requireNotNull(DailyToolsProtocol.parseQuickSmsRequest(smsBody))
-        assertEquals(1, sms.kind)
-        assertEquals("10000", sms.number)
-        assertEquals("In a meeting", sms.content)
-        assertEquals("10001", sms.outgoingNumber)
-
-        val multiPerm = ScheduleProtocol.buildAppPermissionResponse(
-            queriedIds = listOf(ScheduleProtocol.PERMISSION_SEND_SMS, ScheduleProtocol.PERMISSION_CALENDAR),
-            grantedIds = listOf(ScheduleProtocol.PERMISSION_SEND_SMS)
+        val calPerm = ScheduleProtocol.buildAppPermissionResponse(
+            queriedIds = listOf(ScheduleProtocol.PERMISSION_CALENDAR),
+            grantedIds = listOf(ScheduleProtocol.PERMISSION_CALENDAR)
         )
-        assertEquals(0x01, multiPerm[0].toInt() and 0xFF)
-        assertEquals(0x38, multiPerm[1].toInt() and 0xFF)
-        val permFields = parseTlvMap(multiPerm.copyOfRange(2, multiPerm.size))
-        assertArrayEquals(byteArrayOf(0x00, 0x01, 0x00, 0x08), permFields.getValue(0x01))
-        assertArrayEquals(byteArrayOf(0x00, 0x01), permFields.getValue(0x02))
+        assertEquals(0x01, calPerm[0].toInt() and 0xFF)
+        assertEquals(0x38, calPerm[1].toInt() and 0xFF)
+        val permFields = parseTlvMap(calPerm.copyOfRange(2, calPerm.size))
+        assertArrayEquals(byteArrayOf(0x00, 0x08), permFields.getValue(0x01))
+        assertArrayEquals(byteArrayOf(0x00, 0x08), permFields.getValue(0x02))
 
         val emptyGrant = ScheduleProtocol.buildAppPermissionResponse(
-            queriedIds = listOf(ScheduleProtocol.PERMISSION_SEND_SMS),
+            queriedIds = listOf(ScheduleProtocol.PERMISSION_CALENDAR),
             grantedIds = emptyList()
         )
         assertEquals(0, parseTlvMap(emptyGrant.copyOfRange(2, emptyGrant.size)).getValue(0x02).size)

@@ -70,7 +70,9 @@ internal fun AppSettingsScreen(
     val restoring by viewModel.restoringBackup.collectAsState()
     val permissions = rememberPermissionSnapshot(
         onBluetoothBecameGranted = viewModel::onBluetoothPermissionGranted,
-        onLocationBecameGranted = viewModel::checkWeatherAfterLocationPermission
+        onLocationBecameGranted = viewModel::checkWeatherAfterLocationPermission,
+        onIncomingCallBecameGranted = viewModel::onIncomingCallGrantedFromGuide,
+        onCalendarBecameGranted = viewModel::syncCalendarAfterPermission
     )
     val json = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         it?.let(viewModel::exportHealthBackupJson)
@@ -106,7 +108,7 @@ internal fun AppSettingsScreen(
             SettingLink(
                 "权限设置与引导",
                 detail = "已开启 ${permissions.grantedCount}/${permissions.totalCount}",
-                subtitle = "蓝牙连接、通知使用权、后台保活与定位权限",
+                subtitle = "蓝牙连接、通知使用权、后台保活、来电提醒、日历与天气定位权限",
                 onClick = onOpenPermissionGuide
             )
         }
