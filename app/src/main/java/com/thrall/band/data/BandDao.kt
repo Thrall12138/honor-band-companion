@@ -280,4 +280,27 @@ interface BandDao {
         ORDER BY startEpochSec DESC, recordId DESC LIMIT :limit"""
     )
     suspend fun getWorkoutsDescBefore(beforeStartSec: Long, beforeRecordId: Int, limit: Int): List<WorkoutSummaryEntity>
+
+    @Query(
+        """
+        SELECT MIN(ts) FROM (
+            SELECT MIN(dayEpochSec) AS ts FROM daily_summary WHERE dayEpochSec > 0
+            UNION ALL
+            SELECT MIN(epochMinuteSec) AS ts FROM minute_samples WHERE epochMinuteSec > 0
+            UNION ALL
+            SELECT MIN(startEpochSec) AS ts FROM hrv_samples
+                WHERE startEpochSec > 0 AND sdnn BETWEEN 0.5 AND 500 AND rmssd BETWEEN 0.5 AND 500
+            UNION ALL
+            SELECT MIN(CASE WHEN sleepEndSec > 0 THEN sleepEndSec ELSE sessionDaySec END) AS ts
+                FROM sleep_sessions
+                WHERE (CASE WHEN sleepEndSec > 0 THEN sleepEndSec ELSE sessionDaySec END) > 0
+            UNION ALL
+            SELECT MIN(startEpochSec) AS ts FROM workout_summaries WHERE startEpochSec > 0
+            UNION ALL
+            SELECT MIN(startEpochSec) AS ts FROM intensity_states
+                WHERE startEpochSec > 0 AND endEpochSec > startEpochSec
+        ) WHERE ts IS NOT NULL AND ts > 0
+        """
+    )
+    fun observeEarliestRecordedEpochSec(): Flow<Long?>
 }

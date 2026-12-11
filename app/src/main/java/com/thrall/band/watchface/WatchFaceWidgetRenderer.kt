@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import java.io.File
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.min
@@ -22,9 +23,17 @@ internal class WatchFaceWidgetRenderer(
     private val height = min(WatchFaceMetric.STEPS.defaultRect(spec.widthPx, spec.heightPx).height, spec.widthPx / 8)
         .coerceAtLeast(1)
     private val iconSize = (height - 6).coerceAtLeast(1)
-    private val painters = mutableMapOf<Pair<WatchFaceFontStyle, Int>, StylePainter>()
+    private data class WidgetStyleKey(
+        val fontStyle: WatchFaceFontStyle,
+        val customFontPath: String?,
+        val colorArgb: Int
+    )
 
-    private inner class StylePainter(val fontStyle: WatchFaceFontStyle, val colorArgb: Int) {
+    private val painters = mutableMapOf<WidgetStyleKey, StylePainter>()
+
+    private inner class StylePainter(val key: WidgetStyleKey) {
+        val colorArgb: Int get() = key.colorArgb
+        private val customTypeface = key.customFontPath?.let(::File)?.let(::loadWatchFaceTypeface)
         val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colorArgb
             strokeWidth = 1.6f
@@ -33,9 +42,9 @@ internal class WatchFaceWidgetRenderer(
         }
         val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = colorArgb
-            typeface = resolveWatchFaceTypeface(fontStyle, assets)
+            typeface = customTypeface ?: resolveWatchFaceTypeface(key.fontStyle, assets)
             textSize = height * 0.68f
-            if (fontStyle == WatchFaceFontStyle.OUTLINE) {
+            if (customTypeface == null && key.fontStyle == WatchFaceFontStyle.OUTLINE) {
                 style = Paint.Style.STROKE
                 strokeWidth = (textSize * 0.055f).coerceAtLeast(1f)
                 strokeJoin = Paint.Join.ROUND
@@ -46,7 +55,7 @@ internal class WatchFaceWidgetRenderer(
             text.getTextBounds("0123456789", 0, 10, bounds)
             (height - bounds.height()) / 2f - bounds.top
         }
-        val extraPad = if (fontStyle == WatchFaceFontStyle.OUTLINE) 3 else 1
+        val extraPad = if (customTypeface == null && key.fontStyle == WatchFaceFontStyle.OUTLINE) 3 else 1
         val digitWidth = ceil(('0'..'9').maxOf { text.measureText(it.toString()) }).toInt() + extraPad
 
         fun textWidth(value: String): Int =
@@ -62,8 +71,12 @@ internal class WatchFaceWidgetRenderer(
 
     private fun painterFor(metric: WatchFaceMetric): StylePainter {
         val widget = spec.widget(metric)
-        val key = widget.fontStyle to widget.resolvedColor(spec.fontColorArgb)
-        return painters.getOrPut(key) { StylePainter(key.first, key.second) }
+        val key = WidgetStyleKey(
+            fontStyle = widget.fontStyle,
+            customFontPath = widget.customFontPath,
+            colorArgb = widget.resolvedColor(spec.fontColorArgb)
+        )
+        return painters.getOrPut(key) { StylePainter(key) }
     }
 
     fun componentBounds(metric: WatchFaceMetric, rect: RectSpec): RectSpec {
@@ -137,17 +150,17 @@ internal class WatchFaceWidgetRenderer(
 
     fun renderAssets(): MagicWfWidgetAssets? {
         if (metrics.isEmpty()) return null
-        val numberAssetsByStyle = mutableMapOf<Pair<WatchFaceFontStyle, Int>, MagicWfStyledNumberAssets>()
+        val numberAssetsByStyle = mutableMapOf<WidgetStyleKey, MagicWfStyledNumberAssets>()
         val styledNumbers = mutableMapOf<WatchFaceMetric, MagicWfStyledNumberAssets>()
         for (metric in metrics) {
             if (metric.binding.numberValue == null) continue
             val painter = painterFor(metric)
-            val key = painter.fontStyle to painter.colorArgb
+            val key = painter.key
             val needsPlaceholder = metrics.any {
-                it.binding.placeholder && painterFor(it).let { p -> p.fontStyle to p.colorArgb } == key
+                it.binding.placeholder && painterFor(it).key == key
             }
             val needsMinus = metrics.any {
-                it == WatchFaceMetric.WEATHER && painterFor(it).let { p -> p.fontStyle to p.colorArgb } == key
+                it == WatchFaceMetric.WEATHER && painterFor(it).key == key
             }
             val bundle = numberAssetsByStyle.getOrPut(key) {
                 MagicWfStyledNumberAssets(

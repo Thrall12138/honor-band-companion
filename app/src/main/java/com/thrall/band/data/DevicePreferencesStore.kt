@@ -29,6 +29,7 @@ data class DeviceMetadataUiState(
     val notifAllowAllApps: Boolean = false,
     val notifOnlyWhenLocked: Boolean = false,
     val notifAllowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
+    val incomingCallEnabled: Boolean = false,
     val musicBridgeEnabled: Boolean = true,
     val weatherCity: String = "北京",
     val weatherPhenomenon: Int = 0,
@@ -82,6 +83,7 @@ class DevicePreferencesStore(context: Context) {
         notifOnlyWhenLocked = prefs.getBoolean("notif_only_when_locked", false),
         notifAllowedPackages = (prefs.getStringSet("notif_allowed_pkgs", DEFAULT_ALLOWED_PACKAGES)
             ?: DEFAULT_ALLOWED_PACKAGES).toSet(),
+        incomingCallEnabled = prefs.getBoolean("incoming_call_enabled", false),
         musicBridgeEnabled = prefs.getBoolean("music_bridge_enabled", true),
         weatherCity = prefs.getString("weather_city", "北京") ?: "北京",
         weatherPhenomenon = prefs.getInt("weather_phenom", 0),
@@ -137,6 +139,7 @@ class DevicePreferencesStore(context: Context) {
             putBoolean("notif_allow_all", next.notifAllowAllApps)
             putBoolean("notif_only_when_locked", next.notifOnlyWhenLocked)
             putStringSet("notif_allowed_pkgs", next.notifAllowedPackages.toSet())
+            putBoolean("incoming_call_enabled", next.incomingCallEnabled)
             putBoolean("music_bridge_enabled", next.musicBridgeEnabled)
             putString("weather_city", next.weatherCity)
             putInt("weather_phenom", next.weatherPhenomenon)

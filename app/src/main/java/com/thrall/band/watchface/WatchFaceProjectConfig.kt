@@ -49,9 +49,23 @@ data class WatchFaceWidgetSpec(
     val enabled: Boolean,
     val rect: RectSpec,
     val fontStyle: WatchFaceFontStyle = WatchFaceFontStyle.NORMAL,
-    val colorArgb: Int? = null
+    val colorArgb: Int? = null,
+    val customFontPath: String? = null
 ) {
     fun resolvedColor(clockColorArgb: Int): Int = colorArgb ?: clockColorArgb
+}
+
+internal fun clampControlOrigin(
+    x: Int,
+    y: Int,
+    controlWidth: Int,
+    controlHeight: Int,
+    canvasWidth: Int,
+    canvasHeight: Int
+): Pair<Int, Int> {
+    val maxX = (canvasWidth - controlWidth).coerceAtLeast(0)
+    val maxY = (canvasHeight - controlHeight).coerceAtLeast(0)
+    return x.coerceIn(0, maxX) to y.coerceIn(0, maxY)
 }
 
 private val rgbHex = Regex("[0-9a-fA-F]{6}")
@@ -185,7 +199,8 @@ object WatchFaceProjectConfigCodec {
                                     enabled = widget.bool("enabled", false),
                                     rect = bounds,
                                     fontStyle = fontStyle,
-                                    colorArgb = colorArgb
+                                    colorArgb = colorArgb,
+                                    customFontPath = widget.path("customFontPath")
                                 )
                             )
                         }
@@ -213,7 +228,8 @@ object WatchFaceProjectConfigCodec {
                     "enabled" to value.enabled,
                     "rect" to value.rect,
                     "fontStyle" to value.fontStyle.name,
-                    "colorArgb" to value.colorArgb
+                    "colorArgb" to value.colorArgb,
+                    "customFontPath" to value.customFontPath
                 )
                 is Map<*, *> -> appendObject(*value.entries.map { it.key.toString() to it.value }.toTypedArray())
                 else -> append(value)

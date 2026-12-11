@@ -35,6 +35,7 @@ internal object ScheduleProtocol {
     const val CMD_SCHEDULE_QUERY = 0xA6
     const val CMD_SCHEDULE_INDEX_UPDATE = 0xA7
     const val CMD_SINGLE_FILE_REQUEST = 0x01
+    const val PERMISSION_SEND_SMS = 0x0001
     const val PERMISSION_CALENDAR = 0x0008
 
     /** Builds the 7-day schedule summary push (`01 A7`). */
@@ -105,16 +106,32 @@ internal object ScheduleProtocol {
         return if (c.valid && perms.isNotEmpty()) perms else null
     }
 
-    /** Builds a one-way response (`01 38`) reporting calendar permission state. */
-    fun buildSchedulePermissionResponse(granted: Boolean): ByteArray =
+    /** Builds a one-way response (`01 38`) packing queried and granted `u16BE` permission IDs. */
+    fun buildAppPermissionResponse(queriedIds: List<Int>, grantedIds: List<Int>): ByteArray =
         TlvCodec.buildMessage(SVC_SETTING, CMD_APP_PERMISSION_QUERY) {
-            putU16BE(0x01, PERMISSION_CALENDAR)
-            if (granted) {
-                putU16BE(0x02, PERMISSION_CALENDAR)
+            putBytes(0x01, packU16List(queriedIds))
+            if (grantedIds.isNotEmpty()) {
+                putBytes(0x02, packU16List(grantedIds))
             } else {
                 putEmpty(0x02)
             }
         }
+
+    /** Builds a one-way response (`01 38`) reporting calendar permission state. */
+    fun buildSchedulePermissionResponse(granted: Boolean): ByteArray =
+        buildAppPermissionResponse(
+            queriedIds = listOf(PERMISSION_CALENDAR),
+            grantedIds = if (granted) listOf(PERMISSION_CALENDAR) else emptyList()
+        )
+
+    private fun packU16List(ids: List<Int>): ByteArray {
+        val out = ByteArray(ids.size * 2)
+        ids.forEachIndexed { idx, id ->
+            out[idx * 2] = ((id ushr 8) and 0xFF).toByte()
+            out[idx * 2 + 1] = (id and 0xFF).toByte()
+        }
+        return out
+    }
 
     /** Parses an incoming `28 01` single-file request when `fileType == 0x0F`. */
     fun parseScheduleFileRequest(packet: MbbPacket): String? {

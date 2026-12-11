@@ -149,6 +149,11 @@ class BandRepository internal constructor(
         observeHealth { it.observeRecordedDayStarts(healthDatesQuery(start, end, zone)) }
             .map { starts -> starts.map { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() }.toSet() }
 
+    internal fun observeEarliestHealthDate(zone: ZoneId): Flow<LocalDate?> =
+        observeHealth { it.observeEarliestRecordedEpochSec() }
+            .map { sec -> sec?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() } }
+            .distinctUntilChanged()
+
     internal fun observeSummaryPeriod(start: Long, end: Long) = observeHealth { it.observeSummaries(start, end) }
 
     internal fun observeHrvPeriod(start: Long, end: Long) = observeHealth { it.observeHrvSamplesInWindow(start, end) }

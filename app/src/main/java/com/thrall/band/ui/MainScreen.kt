@@ -13,6 +13,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +62,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,6 +72,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.invisibleToUser
@@ -77,7 +81,52 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.thrall.band.data.HealthDay
+import java.time.LocalDate
+import kotlin.math.abs
 import kotlinx.coroutines.launch
+
+internal enum class RootHorizontalSwipeAction {
+    PREVIOUS_DAY,
+    NEXT_DAY,
+    OPEN_DRAWER,
+    SWITCH_TO_DEVICE_TAB,
+    SWITCH_TO_HOME_TAB,
+    NONE
+}
+
+internal fun hasPreviousHistoryData(selectedDate: LocalDate, earliestDate: LocalDate?): Boolean =
+    earliestDate != null && selectedDate > earliestDate
+
+internal fun hasNextHistoryData(selectedDate: LocalDate, today: LocalDate): Boolean =
+    selectedDate < today
+
+internal fun resolveRootHorizontalSwipe(
+    selectedTab: Int,
+    hasParent: Boolean,
+    swipeRight: Boolean,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    earliestDate: LocalDate?
+): RootHorizontalSwipeAction {
+    if (hasParent) return RootHorizontalSwipeAction.NONE
+    return when (selectedTab) {
+        0 -> if (swipeRight) {
+            if (hasPreviousHistoryData(selectedDate, earliestDate)) {
+                RootHorizontalSwipeAction.PREVIOUS_DAY
+            } else {
+                RootHorizontalSwipeAction.OPEN_DRAWER
+            }
+        } else {
+            if (hasNextHistoryData(selectedDate, today)) {
+                RootHorizontalSwipeAction.NEXT_DAY
+            } else {
+                RootHorizontalSwipeAction.SWITCH_TO_DEVICE_TAB
+            }
+        }
+        2 -> if (swipeRight) RootHorizontalSwipeAction.SWITCH_TO_HOME_TAB else RootHorizontalSwipeAction.NONE
+        else -> RootHorizontalSwipeAction.NONE
+    }
+}
 
 private data class MainDestination(
     val tab: Int,
@@ -108,6 +157,8 @@ fun MainScreen(viewModel: MainViewModel) {
     val metadata by viewModel.metadataState.collectAsState()
     val isFindPhoneRinging by viewModel.isFindPhoneRinging.collectAsState()
     val calendar by viewModel.phoneCalendar.collectAsState()
+    val selectedDate by viewModel.selectedHistoryDate.collectAsState()
+    val earliestDate by viewModel.earliestHistoryDate.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val actionMessage by viewModel.actionMessage.collectAsState()
     val watchFaceStudioState = rememberWatchFaceStudioState(metadata)
@@ -148,6 +199,7 @@ fun MainScreen(viewModel: MainViewModel) {
     }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val canSwipeDrawerOpenOnHome = !hasParent && selectedTab == 0 && !hasPreviousHistoryData(selectedDate, earliestDate)
     fun openDrawerDestination(destination: Int) {
         if (selectedTab == 0 || selectedTab == 2) returnTab = selectedTab
         selectedTab = destination
@@ -173,7 +225,6 @@ fun MainScreen(viewModel: MainViewModel) {
         viewModel.selectedHistoryDate.collect { homeScroll.requestScrollToItem(0) }
     }
     if (showCalendar) {
-        val selectedDate by viewModel.selectedHistoryDate.collectAsState()
         val observeDates = remember(detail, calendar.zone) {
             { window: HealthPeriodWindow -> viewModel.observeCalendarDates(detail, window, calendar.zone) }
         }
@@ -194,7 +245,7 @@ fun MainScreen(viewModel: MainViewModel) {
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !hasParent || drawerState.isOpen,
+        gesturesEnabled = drawerState.isOpen || canSwipeDrawerOpenOnHome,
         drawerContent = {
             ModalDrawerSheet {
                 Text("环", Modifier.padding(horizontal = 24.dp, vertical = 24.dp), style = MaterialTheme.typography.headlineSmall)
@@ -403,7 +454,8 @@ fun MainScreen(viewModel: MainViewModel) {
                                     onDeployWatchFaceProject = viewModel::deployWatchFaceProject,
                                     onImportBackground = viewModel::importWatchFaceBackground,
                                     onImportForeground = viewModel::importWatchFaceForeground,
-                                    onImportFont = viewModel::importWatchFaceFont
+                                    onImportFont = viewModel::importWatchFaceFont,
+                                    onImportWidgetFont = viewModel::importWatchFaceWidgetFont
                                 )
                                 2 -> DeviceSettingsTab(
                                     page = page.devicePage,
@@ -423,7 +475,32 @@ fun MainScreen(viewModel: MainViewModel) {
                             }
                         }
                         if (visibleDestination == bottomTabHost) {
-                            BottomTabPages(rootTab, active, pageContent)
+                            BottomTabPages(
+                                selectedTab = rootTab,
+                                active = active,
+                                swipeEnabled = active && !hasParent && !drawerState.isOpen && (rootTab == 0 || rootTab == 2),
+                                delegateOpenDrawerToParent = canSwipeDrawerOpenOnHome,
+                                onHorizontalSwipe = { swipeRight ->
+                                    when (
+                                        resolveRootHorizontalSwipe(
+                                            selectedTab = rootTab,
+                                            hasParent = hasParent,
+                                            swipeRight = swipeRight,
+                                            selectedDate = selectedDate,
+                                            today = today,
+                                            earliestDate = earliestDate
+                                        )
+                                    ) {
+                                        RootHorizontalSwipeAction.PREVIOUS_DAY -> viewModel.shiftHistoryDay(-1)
+                                        RootHorizontalSwipeAction.NEXT_DAY -> viewModel.shiftHistoryDay(1)
+                                        RootHorizontalSwipeAction.OPEN_DRAWER -> scope.launch { drawerState.open() }
+                                        RootHorizontalSwipeAction.SWITCH_TO_DEVICE_TAB -> selectedTab = 2
+                                        RootHorizontalSwipeAction.SWITCH_TO_HOME_TAB -> selectedTab = 0
+                                        RootHorizontalSwipeAction.NONE -> Unit
+                                    }
+                                },
+                                content = pageContent
+                            )
                         } else {
                             pageContent(visibleDestination, active)
                         }
@@ -438,12 +515,23 @@ fun MainScreen(viewModel: MainViewModel) {
 private fun BottomTabPages(
     selectedTab: Int,
     active: Boolean,
+    swipeEnabled: Boolean,
+    delegateOpenDrawerToParent: Boolean,
+    onHorizontalSwipe: (Boolean) -> Unit,
     content: @Composable (MainDestination, Boolean) -> Unit
 ) {
     val selectedPage = bottomTabDestinations.indexOfFirst { it.tab == selectedTab }
     val position by animateFloatAsState(selectedPage.toFloat(), tween(220), label = "Bottom tab position")
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-    Box(Modifier.fillMaxSize().clipToBounds()) {
+    Box(
+        Modifier.fillMaxSize()
+            .clipToBounds()
+            .rootHorizontalSwipe(
+                enabled = swipeEnabled,
+                delegateOpenDrawerToParent = delegateOpenDrawerToParent,
+                onHorizontalSwipe = onHorizontalSwipe
+            )
+    ) {
         bottomTabDestinations.forEachIndexed { index, page ->
             val pageActive = active && index == selectedPage
             Box(
@@ -456,6 +544,59 @@ private fun BottomTabPages(
                     .pageInput(pageActive)
             ) {
                 content(page, pageActive)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.rootHorizontalSwipe(
+    enabled: Boolean,
+    delegateOpenDrawerToParent: Boolean,
+    onHorizontalSwipe: (Boolean) -> Unit
+): Modifier {
+    if (!enabled) return this
+    val layoutDirection = LocalLayoutDirection.current
+    val currentDelegateDrawer by rememberUpdatedState(delegateOpenDrawerToParent)
+    val currentOnSwipe by rememberUpdatedState(onHorizontalSwipe)
+    return pointerInput(layoutDirection) {
+        val thresholdPx = 56.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var totalDx = 0f
+            var totalDy = 0f
+            var axisLocked = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                    ?: event.changes.firstOrNull()
+                    ?: break
+                if (!change.pressed) break
+                val delta = change.positionChange()
+                totalDx += delta.x
+                totalDy += delta.y
+                if (!axisLocked) {
+                    val slop = viewConfiguration.touchSlop
+                    if (abs(totalDx) > slop || abs(totalDy) > slop) {
+                        if (abs(totalDx) < abs(totalDy) * 1.25f) {
+                            // Vertical scroll owns this gesture; yield immediately.
+                            return@awaitEachGesture
+                        }
+                        val swipeRight = if (layoutDirection == LayoutDirection.Ltr) totalDx > 0f else totalDx < 0f
+                        if (swipeRight && currentDelegateDrawer) {
+                            // Let ModalNavigationDrawer handle interactive right-swipe when no earlier day exists.
+                            return@awaitEachGesture
+                        }
+                        axisLocked = true
+                        change.consume()
+                    }
+                } else {
+                    change.consume()
+                }
+            }
+            if (axisLocked && abs(totalDx) >= thresholdPx) {
+                val swipeRight = if (layoutDirection == LayoutDirection.Ltr) totalDx > 0f else totalDx < 0f
+                currentOnSwipe(swipeRight)
             }
         }
     }

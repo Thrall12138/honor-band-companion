@@ -13,6 +13,7 @@ import com.thrall.band.watchface.WatchFaceFontStyle
 import com.thrall.band.watchface.WatchFaceMetric
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
 import com.thrall.band.watchface.WatchFaceWidgetSpec
+import com.thrall.band.watchface.clampControlOrigin
 import com.thrall.band.watchface.parseWatchFaceColor
 import com.thrall.band.watchface.watchFaceColorHex
 import org.junit.Assert.assertArrayEquals
@@ -37,6 +38,32 @@ class Phase2MagicWfCompilerTest {
         }
         val encoded = WatchFaceProjectConfigCodec.encode(defaultSpec).replace("\"fontWeightOffset\":0", "\"fontWeightOffset\":100")
         assertEquals(3, WatchFaceProjectConfigCodec.decode(encoded)?.fontWeightOffset)
+    }
+
+    @Test
+    fun widgetCustomFontRoundTripsAndControlCoordinatesClampWithinCanvas() {
+        val withCustomWidgetFont = defaultSpec.withWidget(
+            WatchFaceMetric.STEPS,
+            WatchFaceWidgetSpec(
+                enabled = true,
+                rect = RectSpec(24, 300, 120, 32),
+                fontStyle = WatchFaceFontStyle.MONO_TECH,
+                colorArgb = 0xFF65E0C0.toInt(),
+                customFontPath = "/tmp/watchface/widget_steps.ttf"
+            )
+        )
+        val decoded = WatchFaceProjectConfigCodec.decode(WatchFaceProjectConfigCodec.encode(withCustomWidgetFont))
+        assertEquals(withCustomWidgetFont, decoded)
+        assertEquals("/tmp/watchface/widget_steps.ttf", decoded?.widget(WatchFaceMetric.STEPS)?.customFontPath)
+
+        // Legacy JSON without customFontPath decodes with null customFontPath.
+        val legacyWidgetJson = WatchFaceProjectConfigCodec.encode(withCustomWidgetFont)
+            .replace(""","customFontPath":"/tmp/watchface/widget_steps.ttf"""", "")
+        assertNull(WatchFaceProjectConfigCodec.decode(legacyWidgetJson)?.widget(WatchFaceMetric.STEPS)?.customFontPath)
+
+        assertEquals(0 to 0, clampControlOrigin(-10, -25, 100, 40, 286, 482))
+        assertEquals(186 to 442, clampControlOrigin(400, 999, 100, 40, 286, 482))
+        assertEquals(42 to 180, clampControlOrigin(42, 180, 100, 40, 286, 482))
     }
 
     @Test

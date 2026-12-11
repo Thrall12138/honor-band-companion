@@ -26,6 +26,7 @@ import com.thrall.band.data.SyncDataset
 import com.thrall.band.data.SyncOutcome
 import com.thrall.band.watchface.MagicWfBinaryCompiler
 import com.thrall.band.watchface.MagicWfProjectSpec
+import com.thrall.band.watchface.WatchFaceMetric
 import com.thrall.band.weather.WeatherTrigger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +82,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _selectedHistoryDate = MutableStateFlow(phoneCalendar.value.today)
     val selectedHistoryDate: StateFlow<LocalDate> = _selectedHistoryDate.asStateFlow()
+
+    internal val earliestHistoryDate: StateFlow<LocalDate?> =
+        phoneCalendar.map { it.zone }.distinctUntilChanged()
+            .flatMapLatest { zone -> repository.observeEarliestHealthDate(zone) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     internal val selectedDay: StateFlow<HealthDay> = combine(
         _selectedHistoryDate, phoneCalendar.map { it.zone }.distinctUntilChanged()
@@ -433,6 +439,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.preferences.update(update)
     }
 
+    fun setIncomingCallEnabled(enabled: Boolean) {
+        repository.preferences.update { it.copy(incomingCallEnabled = enabled) }
+        app.incomingCallController.onPermissionChanged()
+    }
+
+    fun onIncomingCallPermissionUpdated() {
+        app.incomingCallController.onPermissionChanged()
+    }
+
+    fun onIncomingCallPermissionDenied() {
+        _actionMessage.value = "需要电话状态权限才能推送来电提醒至手环"
+    }
+
     fun setMusicBridgeEnabled(enabled: Boolean) {
         repository.preferences.update { it.copy(musicBridgeEnabled = enabled) }
     }
@@ -558,6 +577,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importWatchFaceFont(projectId: String, uri: Uri, onImported: (String?) -> Unit) =
         importWatchFaceAsset(onImported) { app.watchFaceAssetStore.importFontFromUri(projectId, uri) }
+
+    internal fun importWatchFaceWidgetFont(
+        projectId: String,
+        metric: WatchFaceMetric,
+        uri: Uri,
+        onImported: (String?) -> Unit
+    ) = importWatchFaceAsset(onImported) {
+        app.watchFaceAssetStore.importFontFromUri(
+            projectId,
+            uri,
+            "widget_${metric.name.lowercase(java.util.Locale.ROOT)}.ttf"
+        )
+    }
 
     private fun importWatchFaceAsset(onImported: (String?) -> Unit, importAsset: () -> String?) {
         viewModelScope.launch {

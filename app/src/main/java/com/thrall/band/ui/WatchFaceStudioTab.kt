@@ -34,6 +34,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
@@ -92,6 +93,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.thrall.band.ble.protocol.MagicWfInfoParsed
@@ -107,6 +109,7 @@ import com.thrall.band.watchface.WatchFaceMetric
 import com.thrall.band.watchface.WatchFaceWidgetRenderer
 import com.thrall.band.watchface.clockWeightRange
 import com.thrall.band.watchface.WatchFaceProjectConfigCodec
+import com.thrall.band.watchface.clampControlOrigin
 import com.thrall.band.watchface.defaultWatchFaceGradient
 import com.thrall.band.watchface.parseWatchFaceColor
 import com.thrall.band.watchface.watchFaceColorHex
@@ -234,7 +237,8 @@ internal fun WatchFaceStudioTab(
     onDeployWatchFaceProject: (MagicWfProjectSpec) -> Unit,
     onImportBackground: (String, Uri, Int, Int, (String?) -> Unit) -> Unit,
     onImportForeground: (String, Uri, Int, Int, (String?) -> Unit) -> Unit,
-    onImportFont: (String, Uri, (String?) -> Unit) -> Unit
+    onImportFont: (String, Uri, (String?) -> Unit) -> Unit,
+    onImportWidgetFont: (String, WatchFaceMetric, Uri, (String?) -> Unit) -> Unit = { _, _, _, complete -> complete(null) }
 ) {
     val hwWidth = metadata.studioWidth
     val hwHeight = metadata.studioHeight
@@ -261,6 +265,15 @@ internal fun WatchFaceStudioTab(
         if (uri != null) state.importAsset(
             start = { complete -> onImportFont(state.spec.projectId, uri, complete) },
             update = { copy(customFontPath = it) }
+        )
+    }
+    var pendingWidgetFontMetric by remember { mutableStateOf<WatchFaceMetric?>(null) }
+    val widgetFontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val targetMetric = pendingWidgetFontMetric
+        pendingWidgetFontMetric = null
+        if (uri != null && targetMetric != null) state.importAsset(
+            start = { complete -> onImportWidgetFont(state.spec.projectId, targetMetric, uri, complete) },
+            update = { withWidget(targetMetric, widget(targetMetric).copy(customFontPath = it)) }
         )
     }
 
@@ -311,8 +324,14 @@ internal fun WatchFaceStudioTab(
                     }
                     WidgetStyleControls(
                         spec = spec,
+                        assetRevision = state.assetRevision,
                         selectedMetric = selectedMetric,
+                        canEditAssets = canEditAssets,
                         onSelectMetric = { selectedMetric = it },
+                        onPickWidgetFont = { metric ->
+                            pendingWidgetFontMetric = metric
+                            widgetFontPicker.launch(arrayOf("*/*"))
+                        },
                         onChange = { state.spec = it }
                     )
                     AssetControls(
@@ -497,14 +516,24 @@ private fun WidgetControls(
 @Composable
 private fun WidgetStyleControls(
     spec: MagicWfProjectSpec,
+    assetRevision: Int,
     selectedMetric: WatchFaceMetric?,
+    canEditAssets: Boolean,
     onSelectMetric: (WatchFaceMetric) -> Unit,
+    onPickWidgetFont: (WatchFaceMetric) -> Unit,
     onChange: (MagicWfProjectSpec) -> Unit
 ) {
     val enabledMetrics = WatchFaceMetric.entries.filter { spec.widget(it).enabled }
     if (enabledMetrics.isEmpty()) return
     val activeMetric = selectedMetric?.takeIf { spec.widget(it).enabled } ?: enabledMetrics.first()
     val activeWidget = spec.widget(activeMetric)
+    val assets = LocalContext.current.assets
+    val widgetRenderer = remember(
+        assets, spec.widthPx, spec.heightPx, spec.widgets, spec.fontColorArgb, spec.showShadow, assetRevision
+    ) {
+        WatchFaceWidgetRenderer(spec, assets)
+    }
+    val boundedRect = widgetRenderer.componentBounds(activeMetric, activeWidget.rect)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("组件样式", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
         if (enabledMetrics.size > 1) {
@@ -513,7 +542,11 @@ private fun WidgetStyleControls(
                 for (metric in enabledMetrics) {
                     updated = updated.withWidget(
                         metric,
-                        updated.widget(metric).copy(fontStyle = activeWidget.fontStyle, colorArgb = activeWidget.colorArgb)
+                        updated.widget(metric).copy(
+                            fontStyle = activeWidget.fontStyle,
+                            customFontPath = activeWidget.customFontPath,
+                            colorArgb = activeWidget.colorArgb
+                        )
                     )
                 }
                 onChange(updated)
@@ -529,13 +562,42 @@ private fun WidgetStyleControls(
             )
         }
     }
-    Text("${activeMetric.label}字体", style = MaterialTheme.typography.labelLarge)
+    CoordinateInputs(
+        title = "${activeMetric.label}位置坐标 (px)",
+        targetKey = "${spec.projectId}:${activeMetric.name}",
+        rect = boundedRect,
+        canvasWidth = spec.widthPx,
+        canvasHeight = spec.heightPx
+    ) { nx, ny ->
+        onChange(spec.withWidget(activeMetric, activeWidget.copy(rect = boundedRect.copy(x = nx, y = ny))))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("${activeMetric.label}字体", style = MaterialTheme.typography.labelLarge)
+        if (activeWidget.customFontPath != null) StudioBadge("自定义 TTF", emphasized = true)
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         WatchFaceFontStyle.entries.forEach { style ->
             FilterChip(
-                selected = activeWidget.fontStyle == style,
-                onClick = { onChange(spec.withWidget(activeMetric, activeWidget.copy(fontStyle = style))) },
+                selected = activeWidget.customFontPath == null && activeWidget.fontStyle == style,
+                onClick = {
+                    onChange(spec.withWidget(activeMetric, activeWidget.copy(fontStyle = style, customFontPath = null)))
+                },
                 label = { Text(style.label) }
+            )
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { onPickWidgetFont(activeMetric) }, enabled = canEditAssets) {
+            Text("导入组件字体（TTF）")
+        }
+        if (activeWidget.customFontPath != null) {
+            FilterChip(
+                selected = false,
+                enabled = canEditAssets,
+                onClick = {
+                    onChange(spec.withWidget(activeMetric, activeWidget.copy(customFontPath = null)))
+                },
+                label = { Text("清除组件自定义字体") }
             )
         }
     }
@@ -548,6 +610,80 @@ private fun WidgetStyleControls(
             onChange(spec.withWidget(activeMetric, activeWidget.copy(colorArgb = nextColor)))
         }
     )
+}
+
+@Composable
+private fun CoordinateInputs(
+    title: String,
+    targetKey: String,
+    rect: RectSpec,
+    canvasWidth: Int,
+    canvasHeight: Int,
+    onMove: (Int, Int) -> Unit
+) {
+    val maxX = (canvasWidth - rect.width).coerceAtLeast(0)
+    val maxY = (canvasHeight - rect.height).coerceAtLeast(0)
+    val clampedX = rect.x.coerceIn(0, maxX)
+    val clampedY = rect.y.coerceIn(0, maxY)
+    var xText by rememberSaveable(targetKey) { mutableStateOf(clampedX.toString()) }
+    var yText by rememberSaveable(targetKey) { mutableStateOf(clampedY.toString()) }
+    LaunchedEffect(targetKey, clampedX, maxX) {
+        if (xText.toIntOrNull()?.coerceIn(0, maxX) != clampedX) {
+            xText = clampedX.toString()
+        }
+    }
+    LaunchedEffect(targetKey, clampedY, maxY) {
+        if (yText.toIntOrNull()?.coerceIn(0, maxY) != clampedY) {
+            yText = clampedY.toString()
+        }
+    }
+    Text(title, style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = xText,
+            onValueChange = { raw ->
+                val filtered = raw.filter(Char::isDigit).take(4)
+                xText = filtered
+                filtered.toIntOrNull()?.let { parsedX ->
+                    val (nx, ny) = clampControlOrigin(
+                        x = parsedX,
+                        y = clampedY,
+                        controlWidth = rect.width,
+                        controlHeight = rect.height,
+                        canvasWidth = canvasWidth,
+                        canvasHeight = canvasHeight
+                    )
+                    onMove(nx, ny)
+                }
+            },
+            modifier = Modifier.weight(1f),
+            label = { Text("X (0..$maxX)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+        )
+        OutlinedTextField(
+            value = yText,
+            onValueChange = { raw ->
+                val filtered = raw.filter(Char::isDigit).take(4)
+                yText = filtered
+                filtered.toIntOrNull()?.let { parsedY ->
+                    val (nx, ny) = clampControlOrigin(
+                        x = clampedX,
+                        y = parsedY,
+                        controlWidth = rect.width,
+                        controlHeight = rect.height,
+                        canvasWidth = canvasWidth,
+                        canvasHeight = canvasHeight
+                    )
+                    onMove(nx, ny)
+                }
+            },
+            modifier = Modifier.weight(1f),
+            label = { Text("Y (0..$maxY)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -649,7 +785,9 @@ private fun WatchPreview(
         WatchFaceClockRenderer(spec, assets)
     }
     val enabledMetrics = spec.widgets.filterValues { it.enabled }.keys
-    val widgets = remember(assets, spec.widthPx, spec.heightPx, spec.widgets, spec.fontColorArgb, spec.showShadow) {
+    val widgets = remember(
+        assets, spec.widthPx, spec.heightPx, spec.widgets, spec.fontColorArgb, spec.showShadow, assetRevision
+    ) {
         WatchFaceWidgetRenderer(spec, assets)
     }
     val targets = buildList {
@@ -888,6 +1026,15 @@ private fun StyleControls(spec: MagicWfProjectSpec, onChange: (MagicWfProjectSpe
     }
     StudioSlider("时间字号  ${spec.fontScaleSp.roundToInt()} sp", spec.fontScaleSp, 28f..64f) {
         onChange(spec.copy(fontScaleSp = it))
+    }
+    CoordinateInputs(
+        title = "时间位置坐标 (px)",
+        targetKey = "${spec.projectId}:time",
+        rect = spec.timeRect,
+        canvasWidth = spec.widthPx,
+        canvasHeight = spec.heightPx
+    ) { nx, ny ->
+        onChange(spec.copy(timeRect = spec.timeRect.copy(x = nx, y = ny)))
     }
     val widthRange = minOf(140, spec.widthPx).toFloat()..spec.widthPx.toFloat()
     StudioSlider("时间框宽度  ${spec.timeRect.width} px", spec.timeRect.width.toFloat(), widthRange) {

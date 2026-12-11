@@ -281,7 +281,8 @@ class BandDailyToolsBridge(
     private val context: Context,
     private val transport: BandTransport,
     configProvider: () -> NotificationFilterConfig,
-    private val musicEnabledProvider: () -> Boolean
+    private val musicEnabledProvider: () -> Boolean,
+    private val onCallNotification: (StatusBarNotification) -> Boolean = { false }
 ) {
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val notificationForwarder = NotificationForwarder(
@@ -370,6 +371,9 @@ class BandDailyToolsBridge(
         val scope = bridgeScope ?: return
         if (sbn == null) return
         val notification = sbn.notification
+        if (notification.category == Notification.CATEGORY_CALL && onCallNotification(sbn)) {
+            return
+        }
         val extras = notification.extras
         val item = IncomingNotification(
             key = sbn.key,

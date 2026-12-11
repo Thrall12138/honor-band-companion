@@ -7,9 +7,11 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.thrall.band.ble.BandConnectionManager
 import com.thrall.band.ble.BandDailyToolsBridge
 import com.thrall.band.ble.BandConnectReason
+import com.thrall.band.ble.IncomingCallController
 import com.thrall.band.ble.NotificationFilterConfig
 import com.thrall.band.ble.protocol.CommonUploadEngine
 import com.thrall.band.ble.protocol.MagicWatchFaceDeployer
+import com.thrall.band.ble.protocol.ScheduleProtocol
 import com.thrall.band.calendar.CalendarSyncCoordinator
 import com.thrall.band.data.AppDatabase
 import com.thrall.band.data.BandRepository
@@ -54,6 +56,8 @@ class BandCompanionApp : Application() {
         private set
     internal lateinit var calendarSync: CalendarSyncCoordinator
         private set
+    internal lateinit var incomingCallController: IncomingCallController
+        private set
     internal lateinit var weather: WeatherCoordinator
         private set
 
@@ -77,7 +81,17 @@ class BandCompanionApp : Application() {
                     allowedPackages = settings.notifAllowedPackages
                 )
             },
-            musicEnabledProvider = { preferencesStore.state.value.musicBridgeEnabled }
+            musicEnabledProvider = { preferencesStore.state.value.musicBridgeEnabled },
+            onCallNotification = { sbn ->
+                if (!::incomingCallController.isInitialized) false
+                else {
+                    val title = sbn.notification.extras
+                        ?.getCharSequence(android.app.Notification.EXTRA_TITLE)
+                        ?.toString()
+                    val ongoing = (sbn.notification.flags and android.app.Notification.FLAG_ONGOING_EVENT) != 0
+                    incomingCallController.onCallNotificationPosted(title, ongoing)
+                }
+            }
         ).also { it.start(appScope) }
         uploadEngine = CommonUploadEngine(connectionManager)
         watchFaceAssetStore = WatchFaceAssetStore(this)
@@ -93,22 +107,35 @@ class BandCompanionApp : Application() {
             preferences = preferencesStore
         )
         weather = WeatherCoordinator(this, connectionManager, preferencesStore, appScope).also { it.start() }
+        incomingCallController = IncomingCallController(
+            context = this,
+            connection = connectionManager,
+            preferences = preferencesStore,
+            scope = appScope
+        ).also { it.start() }
         calendarSync = CalendarSyncCoordinator(
             context = this,
             connection = connectionManager,
             uploadEngine = uploadEngine,
             preferences = preferencesStore,
-            scope = appScope
+            scope = appScope,
+            isExtraPermissionGranted = { permissionId ->
+                permissionId == ScheduleProtocol.PERMISSION_SEND_SMS &&
+                    incomingCallController.hasSendSmsPermission() &&
+                    preferencesStore.state.value.incomingCallEnabled
+            }
         ).also { it.start() }
         connectionManager.onSessionPacket = { session, packet, isReply ->
             repository.acceptSwitchReport(session, packet, isReply)
             weather.onPacket(session, packet)
             calendarSync.onPacket(session, packet, isReply)
+            incomingCallController.onPacket(session, packet, isReply)
         }
         syncCoordinator = BandSyncCoordinator(this, connectionManager, repository).also {
             it.start(appScope) { session ->
                 weather.onConnection(session)
                 calendarSync.onConnection(session)
+                incomingCallController.onConnection(session)
             }
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -117,6 +144,7 @@ class BandCompanionApp : Application() {
                 syncCoordinator.refreshCalendar()
                 syncCoordinator.onForeground(appScope)
                 calendarSync.onForeground()
+                incomingCallController.onForeground()
                 connectionManager.connectFrom(BandConnectReason.FOREGROUND)
             }
 

@@ -32,7 +32,8 @@ internal class CalendarSyncCoordinator(
     private val connection: BandConnectionManager,
     private val uploadEngine: CommonUploadEngine,
     private val preferences: DevicePreferencesStore,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val isExtraPermissionGranted: (Int) -> Boolean = { false }
 ) {
     private companion object {
         const val TAG = "BandCompanion"
@@ -97,11 +98,16 @@ internal class CalendarSyncCoordinator(
             packet.commandId == ScheduleProtocol.CMD_APP_PERMISSION_QUERY
         ) {
             val perms = ScheduleProtocol.parseAppPermissionQuery(packet) ?: return
-            if (ScheduleProtocol.PERMISSION_CALENDAR in perms) {
-                val granted = hasCalendarPermission() && preferences.state.value.scheduleEnabled != false
-                scope.launch {
-                    connection.transportFor(session).sendNoReply(ScheduleProtocol.buildSchedulePermissionResponse(granted))
+            val calendarGranted = hasCalendarPermission() && preferences.state.value.scheduleEnabled != false
+            val granted = perms.filter { id ->
+                when (id) {
+                    ScheduleProtocol.PERMISSION_CALENDAR -> calendarGranted
+                    else -> isExtraPermissionGranted(id)
                 }
+            }
+            scope.launch {
+                connection.transportFor(session)
+                    .sendNoReply(ScheduleProtocol.buildAppPermissionResponse(perms, granted))
             }
             return
         }

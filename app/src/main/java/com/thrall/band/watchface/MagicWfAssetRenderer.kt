@@ -57,23 +57,30 @@ class WatchFaceAssetStore(private val context: Context) {
         }
     }
 
-    fun importFontFromUri(projectId: String, uri: Uri): String? = importOrNull {
-        writeAsset(File(projectDir(projectId), "font.ttf")) { stage ->
-            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Missing font stream")
-            input.use { source ->
-                stage.outputStream().use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var remaining = 20 * 1024 * 1024
-                    while (true) {
-                        val count = source.read(buffer)
-                        if (count < 0) break
-                        if (count > remaining) throw IOException("Font exceeds 20 MB")
-                        output.write(buffer, 0, count)
-                        remaining -= count
+    fun importFontFromUri(projectId: String, uri: Uri, fileName: String = "font.ttf"): String? {
+        if (fileName.isBlank() || fileName == "." || fileName == ".." ||
+            fileName.any { it == '/' || it == '\\' || it == '\u0000' }
+        ) {
+            return null
+        }
+        return importOrNull {
+            writeAsset(File(projectDir(projectId), fileName)) { stage ->
+                val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Missing font stream")
+                input.use { source ->
+                    stage.outputStream().use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var remaining = 20 * 1024 * 1024
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            if (count > remaining) throw IOException("Font exceeds 20 MB")
+                            output.write(buffer, 0, count)
+                            remaining -= count
+                        }
                     }
                 }
+                if (loadWatchFaceTypeface(stage) == null) throw IOException("Invalid font")
             }
-            if (loadWatchFaceTypeface(stage) == null) throw IOException("Invalid font")
         }
     }
 

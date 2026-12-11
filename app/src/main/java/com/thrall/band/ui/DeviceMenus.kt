@@ -1,7 +1,12 @@
 package com.thrall.band.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +49,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,6 +57,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -328,8 +338,122 @@ internal fun NotificationSettings(metadata: DeviceMetadataUiState, viewModel: Ma
 
 @Composable
 private fun NotificationControls(metadata: DeviceMetadataUiState, viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val callCorePermissions = remember {
+        arrayOf(
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.ANSWER_PHONE_CALLS
+        )
+    }
+    fun checkGranted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    var hasPhoneState by remember(context) { mutableStateOf(checkGranted(Manifest.permission.READ_PHONE_STATE)) }
+    var hasCallLog by remember(context) { mutableStateOf(checkGranted(Manifest.permission.READ_CALL_LOG)) }
+    var hasContacts by remember(context) { mutableStateOf(checkGranted(Manifest.permission.READ_CONTACTS)) }
+    var hasAnswerCalls by remember(context) { mutableStateOf(checkGranted(Manifest.permission.ANSWER_PHONE_CALLS)) }
+    var hasSendSms by remember(context) { mutableStateOf(checkGranted(Manifest.permission.SEND_SMS)) }
+
+    fun refreshCallPermissions() {
+        hasPhoneState = checkGranted(Manifest.permission.READ_PHONE_STATE)
+        hasCallLog = checkGranted(Manifest.permission.READ_CALL_LOG)
+        hasContacts = checkGranted(Manifest.permission.READ_CONTACTS)
+        hasAnswerCalls = checkGranted(Manifest.permission.ANSWER_PHONE_CALLS)
+        hasSendSms = checkGranted(Manifest.permission.SEND_SMS)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshCallPermissions()
+                viewModel.onIncomingCallPermissionUpdated()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    var pendingEnableCall by remember { mutableStateOf(false) }
+    val callPermissionsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refreshCallPermissions()
+        viewModel.onIncomingCallPermissionUpdated()
+        if (hasPhoneState) {
+            if (pendingEnableCall) viewModel.setIncomingCallEnabled(true)
+        } else if (pendingEnableCall) {
+            viewModel.onIncomingCallPermissionDenied()
+        }
+        pendingEnableCall = false
+    }
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasSendSms = granted
+        viewModel.onIncomingCallPermissionUpdated()
+    }
+
+    val missingCallPerms = buildList {
+        if (!hasPhoneState) add("电话状态")
+        if (!hasCallLog) add("通话记录（显示来电号码）")
+        if (!hasContacts) add("通讯录（显示联系人姓名）")
+        if (!hasAnswerCalls) add("挂断通话")
+    }
+
     val enabled = metadata.notifForwardEnabled
     Column {
+        SettingsLabel("来电")
+        SettingToggle(
+            title = "来电提醒",
+            checked = metadata.incomingCallEnabled,
+            subtitle = "手环震动显示来电联系人，支持手环挂断、静音与快捷短信回复"
+        ) { checked ->
+            if (!checked) {
+                viewModel.setIncomingCallEnabled(false)
+            } else {
+                refreshCallPermissions()
+                val missing = callCorePermissions.filterNot(::checkGranted)
+                if (missing.isEmpty()) {
+                    viewModel.setIncomingCallEnabled(true)
+                } else {
+                    pendingEnableCall = true
+                    callPermissionsLauncher.launch(missing.toTypedArray())
+                }
+            }
+        }
+        if (metadata.incomingCallEnabled && missingCallPerms.isNotEmpty()) {
+            SettingLink(
+                title = "补充来电显示与挂断权限",
+                detail = "去授权",
+                subtitle = "缺少：${missingCallPerms.joinToString("、")}"
+            ) {
+                val missing = callCorePermissions.filterNot(::checkGranted)
+                if (missing.isNotEmpty()) {
+                    pendingEnableCall = false
+                    callPermissionsLauncher.launch(missing.toTypedArray())
+                } else {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                    )
+                }
+            }
+        }
+        if (metadata.incomingCallEnabled && !hasSendSms) {
+            SettingLink(
+                title = "授权手环快捷短信回复（可选）",
+                detail = "去授权",
+                subtitle = "允许在手环拒接来电时发送快捷回复短信"
+            ) {
+                smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+            }
+        }
+        SettingDivider()
         SettingToggle("消息通知", enabled) { checked ->
             viewModel.updateNotificationPrefs { it.copy(notifForwardEnabled = checked) }
         }

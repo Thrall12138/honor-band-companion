@@ -5,6 +5,7 @@ import com.thrall.band.ble.TlvCodec
 import com.thrall.band.ble.TlvCursor
 
 data class MusicControlEventParsed(val op: Int?, val vol: Int?)
+data class QuickSmsReplyRequest(val kind: Int, val number: String, val content: String, val outgoingNumber: String? = null)
 internal data class WeatherHour(val time: Long, val phenomenon: Int, val temperatureC: Int)
 internal data class WeatherDay(
     val time: Long, val phenomenon: Int, val highC: Int, val lowC: Int,
@@ -14,12 +15,99 @@ internal data class WeatherTide(val time: Long, val high: Boolean, val centimete
 internal data class WeatherTideStation(val name: String, val tides: List<WeatherTide>)
 
 object DailyToolsProtocol {
-    private const val SVC_NOTIFICATION = 0x02
+    const val SVC_NOTIFICATION = 0x02
+    const val SVC_CALL = 0x04
+    const val CMD_NOTIFICATION_PUSH = 0x01
+    const val CMD_NOTIFICATION_CONFIG = 0x04
+    const val CMD_CALL_OPERATION_REPORT = 0x01
+    const val CMD_SEND_SMS_REQUEST = 0x02
+    const val MSG_TYPE_INCOMING_CALL = 0x01
+    const val MSG_TYPE_CALL_HANG_UP = 0x0C
+    const val MSG_TYPE_CALL_ANSWER = 0x0D
+    const val MSG_TYPE_MISSED_CALL = 0x0E
+    const val CALL_OP_HANG_UP = 0x01
+    const val CALL_OP_MUTE = 0x02
     private const val SVC_WEATHER = 0x0F
     private const val SVC_MUSIC = 0x25
     private const val TITLE_MAX_BYTES = 61
     private const val CONTACT_MAX_BYTES = 120
     private const val CONTENT_MAX_BYTES = 500
+    private const val PHONE_MAX_BYTES = 64
+
+    fun buildNotificationConfig(notificationEnabled: Boolean, incomingCallEnabled: Boolean): ByteArray =
+        TlvCodec.buildMessage(SVC_NOTIFICATION, CMD_NOTIFICATION_CONFIG) {
+            putContainer(0x81) {
+                putByte(0x02, if (notificationEnabled) 1 else 0)
+                putByte(0x03, if (incomingCallEnabled) 1 else 0)
+            }
+        }
+
+    fun buildIncomingCallPush(name: String?, number: String?, vibrate: Boolean = true): ByteArray =
+        TlvCodec.buildMessage(SVC_NOTIFICATION, CMD_NOTIFICATION_PUSH) {
+            putByte(0x02, MSG_TYPE_INCOMING_CALL)
+            putByte(0x03, if (vibrate) 1 else 0)
+            putContainer(0x84) {
+                putContainer(0x8C) {
+                    putOptionalNotificationText(0x01, name, CONTACT_MAX_BYTES)
+                    putOptionalNotificationText(0x07, number, PHONE_MAX_BYTES)
+                }
+            }
+        }
+
+    fun buildCallAnsweredPush(): ByteArray = buildCallEndPush(MSG_TYPE_CALL_ANSWER)
+
+    fun buildCallHangupPush(): ByteArray = buildCallEndPush(MSG_TYPE_CALL_HANG_UP)
+
+    private fun buildCallEndPush(messageType: Int): ByteArray =
+        TlvCodec.buildMessage(SVC_NOTIFICATION, CMD_NOTIFICATION_PUSH) {
+            putByte(0x02, messageType)
+            putByte(0x03, 0)
+            putContainer(0x84) {
+                putContainer(0x8C) {
+                    putOptionalNotificationText(0x01, null, CONTACT_MAX_BYTES)
+                }
+            }
+        }
+
+    fun buildMissedCallPush(name: String?, number: String?, vibrate: Boolean = true): ByteArray =
+        TlvCodec.buildMessage(SVC_NOTIFICATION, CMD_NOTIFICATION_PUSH) {
+            putByte(0x02, MSG_TYPE_MISSED_CALL)
+            putByte(0x03, if (vibrate) 1 else 0)
+            putContainer(0x84) {
+                putContainer(0x8C) {
+                    putOptionalNotificationText(0x03, name, CONTACT_MAX_BYTES)
+                    putOptionalNotificationText(0x07, number, PHONE_MAX_BYTES)
+                }
+            }
+        }
+
+    fun parseCallOperationReport(body: ByteArray): Int? {
+        val cursor = TlvCursor(body)
+        var op: Int? = null
+        while (cursor.next()) {
+            if (cursor.tag == 0x01 && cursor.len == 1) op = cursor.asInt()
+        }
+        return if (cursor.valid && op in CALL_OP_HANG_UP..CALL_OP_MUTE) op else null
+    }
+
+    fun parseQuickSmsRequest(body: ByteArray): QuickSmsReplyRequest? {
+        val cursor = TlvCursor(body)
+        var kind = 0
+        var number = ""
+        var content = ""
+        var outgoingNumber: String? = null
+        while (cursor.next()) {
+            when (cursor.tag) {
+                0x01 -> if (cursor.len == 1) kind = cursor.asInt()
+                0x02 -> number = cursor.asUtf8().trim()
+                0x03 -> content = cursor.asUtf8()
+                0x04 -> outgoingNumber = cursor.asUtf8().trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return if (cursor.valid && content.isNotBlank()) {
+            QuickSmsReplyRequest(kind = kind, number = number, content = content, outgoingNumber = outgoingNumber)
+        } else null
+    }
 
     fun buildNotificationPush(
         msgId: Int,
@@ -29,7 +117,7 @@ object DailyToolsProtocol {
         contact: String?,
         content: String?,
         sourcePackage: String?
-    ): ByteArray = TlvCodec.buildMessage(SVC_NOTIFICATION, 0x01) {
+    ): ByteArray = TlvCodec.buildMessage(SVC_NOTIFICATION, CMD_NOTIFICATION_PUSH) {
         putU16BE(0x01, msgId)
         putByte(0x02, messageType)
         putByte(0x03, if (vibrate) 1 else 0)
@@ -42,6 +130,15 @@ object DailyToolsProtocol {
         }
         if (sourcePackage != null) putUtf8(0x11, sourcePackage)
         putU16BE(0x13, msgId)
+    }
+
+    private fun TlvBuilder.putOptionalNotificationText(textType: Int, text: String?, maxBytes: Int) {
+        putContainer(0x8D) {
+            putByte(0x0E, textType)
+            putByte(0x0F, 2)
+            val clean = text?.trim()?.takeIf { it.isNotEmpty() }
+            if (clean != null) putUtf8(0x10, truncateUtf8ByBytes(clean, maxBytes))
+        }
     }
 
     private fun TlvBuilder.putNotificationText(textType: Int, text: String, maxBytes: Int) {
